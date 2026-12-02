@@ -45,6 +45,12 @@ namespace KennerZombies
         /// <summary>Calls <paramref name="handler"/>(sender's profile id, data) for each message on <paramref name="channel"/>.</summary>
         public static void OnTeamMessage(string channel, Action<string, byte[]> handler) => ZombiesNet.ListenMod(channel, handler);
 
+        /// <summary>
+        /// Your mod took <paramref name="rounds"/> rounds out of this gun (e.g. down to an exact clip after a reload): in a
+        /// zombies match they go back in its reserve instead of being lost. Does nothing anywhere else.
+        /// </summary>
+        public static void ReturnRounds(Weapon weapon, int rounds) => ZombiesAmmo.ReturnRounds(weapon, rounds);
+
         /// <summary>Adds a weapon to the mystery box. Set <paramref name="wonderWeapon"/> for a rare one.</summary>
         public static void RegisterBoxWeapon(string templateId, string displayName = null, bool wonderWeapon = false) =>
             RegisterBoxWeapon(templateId, displayName, wonderWeapon, null);

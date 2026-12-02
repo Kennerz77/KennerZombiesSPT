@@ -73,6 +73,15 @@ namespace KennerZombies
 
         public static List<(int entry, int up)> AllBoards() => All.Where(b => b != null && b.Entry >= 0).Select(b => (b.Entry, b.BoardsUp)).ToList();
 
+        /// <summary>Every window's boards off at once (the exfil swarm; the host's, each change sent on as usual).</summary>
+        public static void TearAll()
+        {
+            foreach (ZombiesBarricade b in All.ToList())
+                while (b != null && b.TearBoard())
+                {
+                }
+        }
+
         /// <summary>The host says how many boards are up: torn or put back here to match.</summary>
         public static void SetBoards(int entry, int up)
         {
@@ -143,8 +152,31 @@ namespace KennerZombies
             return width > 2.2f ? 3 : 2;
         }
 
-        public bool ClaimTear(float gap)
+        // Half the window's width along it (its boards' widest), measured once: how far across a reach-through swing goes
+        private float _halfWidth = -1f;
+
+        public float HalfWidth
         {
+            get
+            {
+                if (_halfWidth < 0f)
+                {
+                    float width = 0f;
+                    foreach (Renderer r in GetComponentsInChildren<Renderer>(true))
+                        width = Mathf.Max(width, Mathf.Abs(r.bounds.size.x * transform.right.x) + Mathf.Abs(r.bounds.size.z * transform.right.z));
+                    _halfWidth = width > 0.1f ? width / 2f : 0.6f;
+                }
+                return _halfWidth;
+            }
+        }
+
+        public bool ClaimTear(float gap) => ClaimTear(gap, out _, out _);
+
+        /// <summary>As <see cref="ClaimTear(float)"/>, and which of the window's tear places it is (0 .. places-1, left to right as the zombie sees it).</summary>
+        public bool ClaimTear(float gap, out int place, out int places)
+        {
+            place = 0;
+            places = _tearSlots?.Length ?? 0;
             if (BoardsUp == 0)
                 return false;
             if (_tearSlots == null)
@@ -158,13 +190,55 @@ namespace KennerZombies
                 return false;
             _tearSlots[free] = Time.time + gap;
             _nextTear = Time.time + 0.5f;
+            place = free;
+            places = _tearSlots.Length;
             return true;
         }
 
-        /// <summary>The next board off (F12 strips them all with this): it's pulled outward, falls and goes.</summary>
-        public bool TearBoard()
+        // Boards a zombie has started on (its grab under way): the next zombie takes another, not the same one
+        private readonly Dictionary<int, float> _reserved = new Dictionary<int, float>();
+
+        /// <summary>
+        /// The board a zombie starts on now (the next one off that nobody else has started on), kept for it a few
+        /// seconds; its index (0-5) and where on it the hands go: its middle moved <paramref name="lateral"/> metres
+        /// along the window (two zombies on the long boards side by side, not in one spot), kept on the board. False
+        /// when none is left.
+        /// </summary>
+        public bool ReserveBoard(float seconds, float lateral, out int index, out Vector3 grip)
         {
-            Board b = _boards.LastOrDefault(x => x.Up);
+            index = -1;
+            grip = Vector3.zero;
+            for (int i = _boards.Count - 1; i >= 0; i--)
+            {
+                Board b = _boards[i];
+                if (!b.Up || _reserved.TryGetValue(i, out float until) && Time.time < until)
+                    continue;
+                _reserved[i] = Time.time + seconds;
+                index = i;
+                Renderer r = b.T.GetComponentInChildren<Renderer>();
+                Bounds bounds = r != null ? r.bounds : new Bounds(b.T.position, Vector3.zero);
+                Vector3 right = transform.right;
+                float half = 0.5f * (Mathf.Abs(bounds.size.x * right.x) + Mathf.Abs(bounds.size.z * right.z));
+                grip = bounds.center + right * Mathf.Clamp(lateral, -Mathf.Max(0f, half - 0.15f), Mathf.Max(0f, half - 0.15f));
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>That board off (a zombie's pull), or the next one if it's already gone.</summary>
+        public bool TearBoard(int index)
+        {
+            _reserved.Remove(index);
+            if (index >= 0 && index < _boards.Count && _boards[index].Up)
+                return TearBoard(_boards[index]);
+            return TearBoard();
+        }
+
+        /// <summary>The next board off (F12 strips them all with this): it's pulled outward, falls and goes.</summary>
+        public bool TearBoard() => TearBoard(_boards.LastOrDefault(x => x.Up));
+
+        private bool TearBoard(Board b)
+        {
             if (b == null)
                 return false;
             b.Up = false;
@@ -292,7 +366,7 @@ namespace KennerZombies
             Player me = Singleton<GameWorld>.Instance?.MainPlayer;
             if (!Near(me) || ZombiesDowned.Mine != ZombiesDowned.State.Up || !Input.GetKey(ZombiesControls.Key(ZombiesControls.Act.Use)) || Time.time < _nextBoard)
                 return;
-            _nextBoard = Time.time + BoardSeconds;
+            _nextBoard = Time.time + BoardSeconds / ZombiesPerkTree.Handy;
             // The host's boards are everyone's: the host puts it back and tells the rest; a client only asks, and its
             // board comes up with the host's count. (A client's own board going up first raced the host's counts: a
             // zombie's tear in between took it down and the count after flew it up again, slam and hammer, on that

@@ -56,6 +56,14 @@
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(PluginOutputPath)" />
     <!-- The logged gun builds the box shows (data\make_guns.py writes it) -->
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\box_builds.json" DestinationFolder="$(PluginOutputPath)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\gun_attachments.json" DestinationFolder="$(PluginOutputPath)" />
+    <!-- Each gun's sights, mounts included (tools\make_optic_setups.py), and its chalk outline (the GUNS challenges page) -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\gun_optics.json" DestinationFolder="$(PluginOutputPath)" />
+    <ItemGroup>
+      <ChalkPictures Include="$(MSBuildProjectDirectory)\..\data\chalk\*.png" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ChalkPictures)" DestinationFolder="$(PluginOutputPath)\chalk" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\lab.json" DestinationFolder="$(PluginOutputPath)" />
     <!-- The weapon table (mag and reserve per gun; data\make_guns.py writes it) -->
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\guns.json" DestinationFolder="$(PluginOutputPath)" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\zombie_anims.json" DestinationFolder="$(PluginOutputPath)" />
@@ -66,6 +74,11 @@
       <HudPictures Include="$(MSBuildProjectDirectory)\..\data\hud\*.png" />
     </ItemGroup>
     <Copy SourceFiles="@(HudPictures)" DestinationFolder="$(PluginOutputPath)\hud" />
+    <!-- Dr. K's Lab: hexagons, icons, the room's concrete (tools\make_lab_art.py) -->
+    <ItemGroup>
+      <LabArt Include="$(MSBuildProjectDirectory)\..\data\lab\**\*.png" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LabArt)" DestinationFiles="@(LabArt->'$(PluginOutputPath)\lab\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <!-- Headshot gore: skull-open heads, splash + sounds, its licence -->
     <ItemGroup>
       <GoreFiles Include="$(MSBuildProjectDirectory)\..\data\gore\*" />

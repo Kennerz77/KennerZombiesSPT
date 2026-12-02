@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Comfort.Common;
 using EFT;
@@ -33,6 +34,8 @@ namespace KennerZombies
             [JsonProperty("id")] public string Id;
             [JsonProperty("name")] public string Name;
             [JsonProperty("ready")] public bool Ready;
+            // In the party's match right now (a playing party)
+            [JsonProperty("inMatch")] public bool InMatch;
         }
 
         public class Party
@@ -41,6 +44,8 @@ namespace KennerZombies
             [JsonProperty("map")] public string Map;
             [JsonProperty("state")] public string State;
             [JsonProperty("private")] public bool Private;
+            // In the lobby screen; false = a party on the main menu (the leader's PLAY > OPEN LOBBY takes everyone in)
+            [JsonProperty("lobby")] public bool Lobby;
             [JsonProperty("headless")] public bool Headless;
             // The host's wonder weapon picks and ANY NUMBER (ZombiesWonder)
             [JsonProperty("wonder")] public List<string> Wonder = new List<string>();
@@ -72,6 +77,9 @@ namespace KennerZombies
             [JsonProperty("raidMap")] public string RaidMap = "";
             [JsonProperty("requestParty")] public string RequestParty;
             [JsonProperty("requested")] public bool Requested;
+            // Their zombies player level and prestige (ZombiesLevel)
+            [JsonProperty("level")] public int Level = 1;
+            [JsonProperty("prestige")] public int Prestige;
         }
 
         public class JoinRequest
@@ -94,6 +102,27 @@ namespace KennerZombies
             [JsonProperty("id")] public string Id;
             [JsonProperty("name")] public string Name;
             [JsonProperty("matches")] public List<ZombiesHistory.Match> Matches;
+            // Their PMC's gear (slot, item template), for the social window
+            [JsonProperty("loadout")] public List<LoadoutSlot> Loadout = new List<LoadoutSlot>();
+        }
+
+        public class LoadoutSlot
+        {
+            [JsonProperty("slot")] public string Slot;
+            [JsonProperty("tpl")] public string Tpl;
+        }
+
+        /// <summary>Players' profiles (statistics and PMC gear) as last fetched for the social window, by profile id.</summary>
+        public static readonly Dictionary<string, StatsReply> Profiles = new Dictionary<string, StatsReply>();
+        private static readonly Dictionary<string, float> ProfileAsked = new Dictionary<string, float>();
+
+        /// <summary>A player's profile fetched for the social window (again after 20 s at most).</summary>
+        public static void AskProfile(string id)
+        {
+            if (string.IsNullOrEmpty(id) || ProfileAsked.TryGetValue(id, out float at) && Time.unscaledTime - at < 20f)
+                return;
+            ProfileAsked[id] = Time.unscaledTime;
+            Queue(new Dictionary<string, object> { ["op"] = "getstats", ["target"] = id });
         }
 
         private class Reply
@@ -159,7 +188,7 @@ namespace KennerZombies
         public static bool Leading { get; private set; }
 
         public static string MyId => ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.ProfileId;
-        private static string MyName => ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.Nickname ?? "Player";
+        internal static string MyName => ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.Nickname ?? "Player";
 
         // The players list has come from the server since the zombies menu opened (until then it says LOADING, so
         // nobody thinks no one's on: user, 2026-11-09)
@@ -330,7 +359,121 @@ namespace KennerZombies
             ZombiesPlugin.Log.LogInfo("Zombies party: making a lobby");
         }
 
-        /// <summary>INVITE (a lobby is made first by the server when there's none).</summary>
+        /// <summary>
+        /// PLAY > CREATE LOBBY / OPEN LOBBY: no party, a new lobby; leading a party on the main menu, the whole party into
+        /// the lobby screen together (user, 2026-11-30). A member waits for the leader.
+        /// </summary>
+        public static void OpenLobby()
+        {
+            if (Mine == null)
+            {
+                CreateLobby();
+                return;
+            }
+            // The party's already in its lobby (this game was on the main menu): back to it
+            if (Mine.Lobby)
+            {
+                MenuView = false;
+                return;
+            }
+            if (!IsHost || Mine.Lobby || Mine.State != "open" || !HasFika || NoMap())
+                return;
+            _wantReady = false;
+            _pendingOp = "lobby";
+            _nextPoll = 0f;
+            ZombiesPlugin.Log.LogInfo("Zombies party: taking the party into the lobby");
+        }
+
+        /// <summary>The party's match is under way (the party stays together through it: user, 2026-11-30).</summary>
+        public static bool Playing => Mine?.State == "playing";
+
+        /// <summary>Out of the party's running match (left it, or dropped): REJOIN takes this player back in.</summary>
+        public static bool CanRejoin => Playing && !ZombiesMatch.Active && !_joining && ZombiesNet.FikaJoin != null && HasFika && !LeftOurMatch;
+
+        // The party's match this game was in and is out of now (left it, went down for good, or Fika refused the rejoin).
+        // Fika only takes a player back into a raid under way as a reconnect, and only while the host still has their
+        // character (a crash or a dropped connection); one who left is gone from its raid (Fika's /fika/raid/leave), so
+        // REJOIN is offered only to a game that never saw its match end (user, 2026-12-02: FikaTest1 left a headless match
+        // and REJOIN stayed stuck). Fika itself is never changed. Static: a crashed game comes back without it.
+        private static string _leftMatch;
+        private static bool _wasInMatch;
+
+        private static string MatchKey(Party p) => p == null ? null : string.IsNullOrEmpty(p.FikaMatch) ? p.Id : p.FikaMatch;
+
+        /// <summary>The party's match is on and this player has left it for good: they wait for it to end in the lobby.</summary>
+        public static bool LeftOurMatch => Playing && _leftMatch != null && _leftMatch == MatchKey(Mine);
+
+        /// <summary>
+        /// Fika's join didn't happen (called by the Fika add-on): not joining any more, straight away (it used to count as
+        /// joining for 90 s, kept REJOIN grey and made the server think this player was still in the match, so the party
+        /// never came back from it).
+        /// </summary>
+        public static void JoinFailed(string why)
+        {
+            bool rejoin = Playing;
+            _joining = false;
+            if (rejoin)
+            {
+                _leftMatch = MatchKey(Mine);
+                Toast("Can't get back into that match. You'll be back in the lobby together once it's over.");
+            }
+            ZombiesPlugin.Log.LogWarning($"Zombies party: the join didn't happen ({why})");
+        }
+
+        /// <summary>
+        /// On the main menu while the party is in its lobby (a member gone to customise, or out of a running match): the
+        /// lobby screen comes back from PLAY. This game only.
+        /// </summary>
+        public static bool MenuView { get; set; }
+
+        private static string _whyNotLogged;
+        private static float _joinAt = -100f;
+
+        private static float _rejoinAt = -1000f;
+
+        /// <summary>REJOIN: back into the party's running match (Fika's join, the headless's or the leader's raid).</summary>
+        public static void Rejoin()
+        {
+            Party mine = Mine;
+            if (!CanRejoin || mine == null)
+                return;
+            string match = string.IsNullOrEmpty(mine.FikaMatch) ? mine.Id : mine.FikaMatch;
+            _joining = true;
+            _rejoinAt = Time.time;
+            Expected = 0;
+            MenuView = false;
+            ZombiesPlugin.Log.LogInfo($"Zombies party: rejoining the party's match on {mine.Map} ({match})");
+            // A raid under way only takes a reconnect (Fika's host refuses a plain join once its raid has started)
+            ZombiesNet.FikaJoin(match, mine.Map, true);
+        }
+
+        /// <summary>
+        /// The ready-up banner's TAKE ME THERE (user, 2026-12-02): whatever page is open shuts, and the menus go back to the
+        /// zombies main menu, where the party's lobby shows.
+        /// </summary>
+        public static void TakeMeToLobby()
+        {
+            ZombiesLabPage.CloseNow();
+            ZombiesStatsScreen.CloseNow();
+            ZombiesControls.CloseNow();
+            MenuView = false;
+            if (CurrentScreen != EFT.UI.Screens.EEftScreenType.MainMenu || !ZombiesMapSelect.Zombies)
+                Go(Goal.Menu, null);
+            ZombiesPlugin.Log.LogInfo("Zombies party: to the lobby (ready-up banner)");
+        }
+
+        /// <summary>The leader's BACK in the lobby: the party back to the main menu, kept together.</summary>
+        public static void BackToMenu()
+        {
+            if (Mine == null || !IsHost || !Mine.Lobby || Mine.State != "open")
+                return;
+            _wantReady = false;
+            _pendingOp = "menu";
+            _nextPoll = 0f;
+            ZombiesPlugin.Log.LogInfo("Zombies party: back to the main menu with the party");
+        }
+
+        /// <summary>INVITE (a party is made first by the server when there's none: on the main menu, not a lobby).</summary>
         public static void InvitePlayer(string id)
         {
             if (string.IsNullOrEmpty(id))
@@ -422,15 +565,15 @@ namespace KennerZombies
             Queue(new Dictionary<string, object> { ["op"] = "kick", ["target"] = id });
         }
 
-        /// <summary>Leaving the lobby: the host's leaving disbands it, a player's only takes them out.</summary>
+        /// <summary>Leaving the party: only this player goes; when it's the leader, the next member leads it (user, 2026-11-30).</summary>
         public static void LeaveLobby()
         {
             if (Mine == null)
                 return;
-            _pendingOp = IsHost ? "disband" : "leave";
+            _pendingOp = "leave";
             _wantReady = false;
             _nextPoll = 0f;
-            ZombiesPlugin.Log.LogInfo($"Zombies party: {(IsHost ? "disbanding the lobby" : "leaving the lobby")}");
+            ZombiesPlugin.Log.LogInfo($"Zombies party: leaving the party{(IsHost ? " (the next member leads it)" : "")}");
         }
 
         public static void AnswerInvite(bool yes)
@@ -618,6 +761,11 @@ namespace KennerZombies
             // A Fika headless has no party and no one at its menus: no check-ins with the server
             if (ZombiesNet.Headless)
                 return;
+            // Out of the party's match while it plays on (left, or out for good): no REJOIN into it (see _leftMatch)
+            bool inMatch = ZombiesMatch.Active;
+            if (_wasInMatch && !inMatch && Playing)
+                _leftMatch = MatchKey(Mine);
+            _wasInMatch = inMatch;
             TickGoal();
             TickMapScreen();
             // A host whose match never came (Fika never started it) is back to being a normal lobby member of nothing
@@ -650,7 +798,10 @@ namespace KennerZombies
             bool loggedIn = ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile != null;
             if (!loggedIn || _busy || Time.time < _nextPoll)
                 return;
-            _nextPoll = Time.time + (showing ? 1f : inParty ? 2f : 10f);
+            // In a match (Esc menu shut) every 10 s is plenty: the server only drops members of an OPEN lobby after 12 s,
+            // a hosted party's leader after 60 s, and online after 30 s (was every 2 s for the whole match). The zombies
+            // menu outside a lobby: every 2 s (the players list; a lobby there keeps 1 s for ready-ups)
+            _nextPoll = Time.time + (showing ? (inParty || ZombiesMatch.Active ? 1f : 2f) : ZombiesMatch.Active ? 10f : inParty ? 2f : 10f);
             string op = _pendingOp ?? "list";
             _pendingOp = null;
             Party mine = _last?.Mine;
@@ -719,16 +870,28 @@ namespace KennerZombies
             {
                 try
                 {
-                    string text = RequestHandler.PostJson(Route, json);
-                    return JsonConvert.DeserializeObject<Reply>(text);
+                    // SPT's own client (RequestHandler.HttpClient: same address, session, compression and retries), not
+                    // RequestHandler.PostJson: that writes "[REQUEST]" + "[REQUEST SUCCESSFUL]" to LogOutput.log on every
+                    // call, and the party calls every 1-10 s. A failure is logged below, once until it works again
+                    byte[] reply = RequestHandler.HttpClient.PostAsync(Route, Encoding.UTF8.GetBytes(json)).GetAwaiter().GetResult();
+                    string text = reply == null ? null : Encoding.UTF8.GetString(reply);
+                    if (string.IsNullOrWhiteSpace(text))
+                        return new Reply { Error = "Party server not reachable (no reply)" };
+                    return JsonConvert.DeserializeObject<Reply>(text) ?? new Reply { Error = "Party server not reachable (empty reply)" };
                 }
                 catch (Exception e)
                 {
-                    return new Reply { Error = "Party server not reachable (" + e.Message + ")" };
+                    return new Reply { Error = "Party server not reachable (" + (e.GetBaseException().Message) + ")" };
                 }
             }).ContinueWith(t =>
             {
                 Reply r = t.Result;
+                bool failed = !string.IsNullOrEmpty(r?.Error) && r.Error.StartsWith("Party server not reachable");
+                if (failed && !_loggedFail)
+                    ZombiesPlugin.Log.LogWarning($"Zombies party: {r.Error} (logged once until it works again)");
+                else if (!failed && _loggedFail)
+                    ZombiesPlugin.Log.LogInfo("Zombies party: the party server answers again");
+                _loggedFail = failed;
                 // Back on Unity's thread at the next frame (Apply reads it; nothing Unity is touched here)
                 _last = r;
                 if (withLists && r != null && string.IsNullOrEmpty(r.Error))
@@ -754,6 +917,7 @@ namespace KennerZombies
         }
 
         private static volatile bool Arrived;
+        private static volatile bool _loggedFail;
 
         /// <summary>Each frame: acts on the latest reply (members join a hosted party; the countdown; statistics).</summary>
         public static void Apply()
@@ -763,6 +927,8 @@ namespace KennerZombies
             if (stats != null)
             {
                 _statsArrived = null;
+                if (!string.IsNullOrEmpty(stats.Id))
+                    Profiles[stats.Id] = stats;
                 if (stats.Id == _statsWanted)
                     ZombiesStatsScreen.SetOther(stats.Id, stats.Name, stats.Matches);
                 _statsWanted = null;
@@ -787,17 +953,40 @@ namespace KennerZombies
             // The server reopened the party (its match never came): not joining any more
             if (mine.State == "open" && _joining && !ZombiesMatch.Active)
                 _joining = false;
+            // Open again: the next match may give its reason too (its key, host and map, is often the same as the last), and
+            // the match left behind is over (a headless's key is the same next time)
+            if (mine.State == "open")
+            {
+                _whyNotLogged = null;
+                _leftMatch = null;
+            }
+            // Rejoining a playing party's match: done once in (or given up after a while: Fika said no)
+            if (mine.State == "playing" && _joining && (ZombiesMatch.Active || Time.time - _rejoinAt > 90f))
+                _joining = false;
             // READY follows the server (someone left: everyone's NOT READY again), unless a change of ours is on its way
             if (_pendingOp == null && mine.State == "open" && mine.Members.FirstOrDefault(m => m.Id == me) is Member self)
                 _wantReady = self.Ready;
+            // Debug (2026-11-30: a member in Dr. K's Lab never joined, nothing logged why): once per hosted match, why not
+            if (!leader && mine.State == "hosted" && (_joining || ZombiesNet.FikaJoin == null) && _whyNotLogged != mine.FikaMatch + mine.Map)
+            {
+                _whyNotLogged = mine.FikaMatch + mine.Map;
+                ZombiesPlugin.Log.LogWarning($"Zombies party: {Name(mine.Id, mine)}'s raid is up but this game isn't joining (already joining {_joining} since {Time.time - _joinAt:0} s, Fika join {(ZombiesNet.FikaJoin != null ? "there" : "missing")}, in a match {ZombiesMatch.Active})");
+            }
+            // A join that never came through (Fika refused, or the game was busy in a menu): tried again after 45 s
+            if (!leader && mine.State == "hosted" && _joining && !ZombiesMatch.Active && Time.time - _joinAt > 45f)
+            {
+                ZombiesPlugin.Log.LogWarning("Zombies party: the join never came through in 45 s: trying again");
+                _joining = false;
+            }
             // Members: the leader's raid is up, join it
             if (!leader && mine.State == "hosted" && !_joining && ZombiesNet.FikaJoin != null)
             {
                 _joining = true;
+                _joinAt = Time.time;
                 Expected = mine.Members.Count;
                 string match = string.IsNullOrEmpty(mine.FikaMatch) ? mine.Id : mine.FikaMatch;
                 ZombiesPlugin.Log.LogInfo($"Zombies party: {Name(mine.Id, mine)}'s raid is up on {mine.Map}: joining {(match == mine.Id ? "the leader's game" : "Fika headless " + match)}");
-                ZombiesNet.FikaJoin(match, mine.Map);
+                ZombiesNet.FikaJoin(match, mine.Map, false);
             }
         }
 

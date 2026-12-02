@@ -21,6 +21,14 @@ namespace KennerZombies
         private const float Fast = 2.2f, ReadyWithin = 3f, BackWithin = 4f, HoldAfter = 0.15f;
         private static bool _busy, _cooking;
 
+        /// <summary>A grenade's out (being drawn, held or thrown): the arcade melee waits.</summary>
+        public static bool Busy => _busy;
+
+        // A lethal that's held but never cooks: the flashbang, Semtex, a Widow's grenade (an M67 underneath)
+        private static bool NoCook(ThrowWeap grenade) =>
+            grenade != null && grenade.TemplateId.ToString() == ZombiesGrenades.M67
+            && (ZombiesLethal.Mine != ZombiesLethal.Kind.Frag || ZombiesPerks.Has("widow"));
+
         // When our grenade's pin came out (the fuse burns from then), for the throw's fuse (ZombiesGrenades.ShortFuse)
         private static float _pinAt = -1f;
 
@@ -37,6 +45,16 @@ namespace KennerZombies
 
         /// <summary>The grenade key went down.</summary>
         /// <summary>Lethal: the M67 (frag). Tactical: anything else thrown (smoke, flash; the monkey bomb to come).</summary>
+        /// <summary>Why a press may do nothing (dev file "keys").</summary>
+        internal static string Diag(Player me)
+        {
+            string hands = me?.HandsController == null ? "none" : $"{me.HandsController.GetType().Name} {me.HandsController.Item?.LocalizedName()}";
+            bool busyHands = false;
+            try { busyHands = me?.HandsController?.InCanNotBeInterruptedOperation() == true; } catch { }
+            int grenades = me?.InventoryController?.Inventory.Equipment.GetAllItems().OfType<ThrowWeap>().Count() ?? -1;
+            return $"grenade busy {_busy}, cooking {_cooking}, hands {hands}, hands busy {busyHands}, grenades carried {grenades}";
+        }
+
         public static void Press(Player me, bool lethal)
         {
             if (_busy || me?.InventoryController == null || me.HandsController == null)
@@ -65,6 +83,8 @@ namespace KennerZombies
             // The monkey always comes out and is wound : a tap throws it once the crank's done (EFT's quick throw
             // had no draw at all, straight to the throw, the user 2026-11-08)
             bool monkeyTap = ZombiesMonkey.Is(grenade);
+            // Flashbangs, Semtex and Widow's grenades can be held back but never cook (user, 2026-11-26): no fuse runs in
+            // the hand, their own short fuse starts as they leave it (ZombiesGrenades.ShortFuse); only the frag cooks
             while (!monkeyTap && ZombiesControls.IsDown(key) && Time.time - down < HoldAfter)
                 yield return null;
             if (!monkeyTap && !ZombiesControls.IsDown(key))
@@ -170,8 +190,10 @@ namespace KennerZombies
                     yield break;
                 }
                 bool monkey = ZombiesMonkey.Is(grenade);
-                // The monkey is wound up (its ratchet), and has no fuse in the hand: held as long as the key is
-                _pinAt = monkey ? -1f : Time.time;
+                bool noCook = !monkey && NoCook(grenade);
+                // The monkey is wound up (its ratchet), and has no fuse in the hand: held as long as the key is; a flashbang,
+                // Semtex or Widow's grenade the same (no fuse until it's thrown)
+                _pinAt = monkey || noCook ? -1f : Time.time;
                 if (monkey)
                     _cooking = false; // its ratchet plays with its raise sounds (ZombiesMonkeyHands.RaiseNotes)
                 // Back at the pre-throw, held while the key's down, cooking; the pin pull plays quick too (the original's snap),
@@ -187,9 +209,9 @@ namespace KennerZombies
                 // The monkey: held while the key's down, and never thrown before its crank (the original's raise) is done
                 float crankEnd = Time.time + (monkey ? ZombiesMonkeyView.CrankLeft : 0f);
                 while ((ZombiesControls.IsDown(key) || Time.time < crankEnd) && me.HandsController == (object)ctrl && ZombiesMatch.Active
-                       && (monkey || Time.time - _pinAt < ZombiesGrenades.FuseSeconds))
+                       && (monkey || noCook || Time.time - _pinAt < ZombiesGrenades.FuseSeconds))
                     yield return null;
-                bool inHand = !monkey && Time.time - _pinAt >= ZombiesGrenades.FuseSeconds;
+                bool inHand = !monkey && !noCook && Time.time - _pinAt >= ZombiesGrenades.FuseSeconds;
                 until = Time.time + ReadyWithin;
                 while (!ctrl.WaitingForHighThrow && Time.time < until && me.HandsController == (object)ctrl)
                     yield return null;

@@ -102,7 +102,7 @@ namespace KennerZombies
                     point.Enable();
             ZombiesPlugin.Log.LogInfo($"Zombies power: exits open ({Shut.Count})");
             Shut.Clear();
-            ZombiesPlugin.Notify("The basement exfil is open.");
+            ZombiesPlugin.Notify("The exfil is open.");
         }
 
         /// <summary>The switch is thrown (ZombiesMatch.PowerOn).</summary>

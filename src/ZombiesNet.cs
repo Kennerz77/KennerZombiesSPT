@@ -62,7 +62,11 @@ namespace KennerZombies
         public static Func<bool, bool> FikaHostNow { get; set; }
 
         /// <summary>Fika (bridge): join the raid hosted by this profile id, on this map (Fika's own join from the menu).</summary>
-        public static Action<string, string> FikaJoin { get; set; }
+        /// <summary>Fika's join (host or headless id, map, reconnect: back into a raid already under way).</summary>
+        public static Action<string, string, bool> FikaJoin { get; set; }
+
+        /// <summary>The Fika add-on's word that a FikaJoin didn't happen (the party stops waiting on it).</summary>
+        public static void FikaJoinFailed(string why) => ZombiesParty.JoinFailed(why);
 
         /// <summary>Fika (bridge): this game's Fika server is up as the host (the party can join now).</summary>
         public static void FikaServerUp()
@@ -332,10 +336,14 @@ namespace KennerZombies
                 }
                 case Msg.Stats:
                 {
-                    var v = new int[9];
-                    for (int i = 0; i < v.Length; i++)
-                        v[i] = r.ReadInt32();
-                    ZombiesStats.SetRemote(from, v);
+                    // 9 stats, then (newer games) their level and prestige: only the 9 were read, so a teammate's level on
+                    // the board never moved in a match (user, 2026-11-29)
+                    var v = new List<int>(11);
+                    for (int i = 0; i < 9; i++)
+                        v.Add(r.ReadInt32());
+                    while (v.Count < 11 && r.BaseStream.Length - r.BaseStream.Position >= 4)
+                        v.Add(r.ReadInt32());
+                    ZombiesStats.SetRemote(from, v.ToArray());
                     break;
                 }
                 case Msg.Bodies:
@@ -419,7 +427,11 @@ namespace KennerZombies
                     break;
                 case Msg.Revive:
                     if (r.ReadString() == Me && Singleton<GameWorld>.Instance?.MainPlayer is Player me)
-                        ZombiesDowned.Revive(me, "a teammate");
+                    {
+                        // The reviver's own Quick Revive upgrades (newer builds)
+                        byte picks = r.BaseStream.Position < r.BaseStream.Length ? r.ReadByte() : (byte)0;
+                        ZombiesDowned.Revive(me, "a teammate", helperPicks: picks, helper: from);
+                    }
                     break;
                 case Msg.Exfil:
                     {
@@ -456,7 +468,13 @@ namespace KennerZombies
                     ZombiesPowerUps.TakeRemote(r.ReadInt32(), (ZombiesPowerUps.Kind)r.ReadByte(), r.ReadString());
                     break;
                 case Msg.Web:
-                    ZombiesWidow.WebRemote(ReadVector(r));
+                    {
+                        Vector3 at = ReadVector(r);
+                        // The thrower's own reach, hold and Kiss of Death (newer builds)
+                        bool more = r.BaseStream.Position + 12 <= r.BaseStream.Length;
+                        float reach = more ? r.ReadSingle() : 0f, hold = more ? r.ReadSingle() : 0f, kiss = more ? r.ReadSingle() : 0f;
+                        ZombiesWidow.WebRemote(at, reach, hold, kiss);
+                    }
                     break;
                 case Msg.ZombieDead:
                     ZombiesLitter.DiedOnHost(r.ReadString());
@@ -475,7 +493,12 @@ namespace KennerZombies
                     }
                     break;
                 case Msg.Traverse:
-                    ZombiesTraverse.PlayRemote(r.ReadString(), r.ReadString(), r.ReadSingle(), r.ReadSingle());
+                    {
+                        string id = r.ReadString(), clip = r.ReadString();
+                        float sill = r.ReadSingle(), speed = r.ReadSingle();
+                        byte blend = r.BaseStream.Position < r.BaseStream.Length ? r.ReadByte() : (byte)0;
+                        ZombiesTraverse.PlayRemote(id, clip, sill, speed, (blend & 1) == 0, (blend & 2) == 0);
+                    }
                     break;
                 case Msg.WarMachineM67:
                     {
@@ -493,7 +516,12 @@ namespace KennerZombies
                     break;
                 case Msg.Kill:
                     if (r.ReadString() == Me)
-                        ZombiesStats.Killed(r.ReadBoolean(), r.ReadBoolean(), r.ReadByte());
+                    {
+                        ZombiesStats.Killed(r.ReadBoolean(), r.ReadBoolean(), r.ReadByte(), r.ReadString());
+                        // Alternate ammo now goes off on the hit, not the kill: read past the old id + spot, unused
+                        r.ReadString();
+                        ReadVector(r);
+                    }
                     break;
                 case Msg.ItemAdd:
                     ItemAddRemote(from, r);
@@ -652,14 +680,37 @@ namespace KennerZombies
             ZombiesPlugin.Notify($"Asked the host: {what}");
         }
 
+        /// <summary>A match effect run on the host (it owns the zombies), without the debug toast.</summary>
+        internal static void HostDoQuiet(string what)
+        {
+            if (!Online || IsHost)
+            {
+                RunHostDo(what, null);
+                return;
+            }
+            Send(Msg.HostDo, w => w.Write(what), always: true);
+        }
+
         private static void RunHostDo(string what, string from)
         {
+            // The perk trees' knock-back / web (ZombiesPerkTree.Knock): quiet, often
+            if (what.StartsWith("daze:"))
+            {
+                ZombiesPerkTree.DazeHere(what.Substring(5));
+                return;
+            }
             ZombiesPlugin.Log.LogInfo($"Zombies debug: {what}{(from != null ? " (asked by " + from + ")" : "")}");
             switch (what)
             {
                 case "nextround": ZombiesRounds.NextRound(); break;
+                case "crawlall": ZombiesCrawlers.MakeAll(); break;
                 case "killall": ZombiesRounds.KillAll(); break;
                 case "exfilround": ZombiesRounds.JumpToRound(ZombiesRounds.ExfilRound); break;
+                default:
+                    // The cheat menu: "round:<n>" jumps to that round
+                    if (what.StartsWith("round:") && int.TryParse(what.Substring(6), out int round) && round >= 1)
+                        ZombiesRounds.JumpToRound(round);
+                    break;
             }
         }
 
@@ -755,7 +806,7 @@ namespace KennerZombies
         internal static void Down() => Send(Msg.Down, always: true);
         internal static void Up() => Send(Msg.Up, always: true);
         internal static void Dead() => Send(Msg.Dead, always: true);
-        internal static void Revive(string who) => Send(Msg.Revive, w => w.Write(who));
+        internal static void Revive(string who, byte picks = 0) => Send(Msg.Revive, w => { w.Write(who); w.Write(picks); });
         /// <summary>Started (seconds &gt; 0, how long it takes) or stopped (0) reviving this teammate: their screen shows it.</summary>
         internal static void Reviving(string who, float seconds) => Send(Msg.Reviving, w => { w.Write(who ?? ""); w.Write(seconds); });
         internal static void Slap(string who) => Send(Msg.Slap, w => w.Write(who));
@@ -765,8 +816,10 @@ namespace KennerZombies
         internal static void PowerUpTaken(int id, ZombiesPowerUps.Kind kind, string by) => Send(Msg.PuTake, w => { w.Write(id); w.Write((byte)kind); w.Write(by ?? ""); }, always: true);
         // A zombie swings (a slap at a player, or a board ripped): its yell, whoosh and swing on every game
         /// <summary>The host's zombie climbs in / jumps down now: every game plays the clip on it.</summary>
-        internal static void Traverse(string id, string clip, float sill, float speed) =>
-            Send(Msg.Traverse, w => { w.Write(id); w.Write(clip); w.Write(sill); w.Write(speed); });
+        // Appended: blend flags (bit 0 = no blend in, bit 1 = no blend out: a board tear's clips back to back); readers
+        // check the stream length, so an older reader just blends every clip
+        internal static void Traverse(string id, string clip, float sill, float speed, bool blendIn = true, bool blendOut = true) =>
+            Send(Msg.Traverse, w => { w.Write(id); w.Write(clip); w.Write(sill); w.Write(speed); w.Write((byte)((blendIn ? 0 : 1) | (blendOut ? 0 : 2))); });
 
         /// <summary>The host made this zombie a crawler: every game shows it.</summary>
         internal static void Crawler(string id) => Send(Msg.Crawler, w => w.Write(id));
@@ -782,9 +835,10 @@ namespace KennerZombies
         internal static void ZombieSwing(string id, bool rip) => Send(Msg.ZombieSwing, w => { w.Write(id); w.Write((byte)(rip ? 1 : 0)); });
         internal static void ZombieDied(string id) => Send(Msg.ZombieDead, w => w.Write(id), always: true);
         internal static void HitBy(string who) => Send(Msg.HitPay, w => w.Write(who), always: true);
-        internal static void KillBy(string who, bool head, bool knife, byte wonder) =>
-            Send(Msg.Kill, w => { w.Write(who); w.Write(head); w.Write(knife); w.Write(wonder); });
-        internal static void Web(Vector3 at) => Send(Msg.Web, w => WriteVector(w, at));
+        internal static void KillBy(string who, bool head, bool knife, byte wonder, string gun, string zombie, Vector3 at) =>
+            Send(Msg.Kill, w => { w.Write(who); w.Write(head); w.Write(knife); w.Write(wonder); w.Write(gun ?? ""); w.Write(zombie ?? ""); WriteVector(w, at); }, always: true);
+        internal static void Web(Vector3 at, float reach, float hold, float kiss) =>
+            Send(Msg.Web, w => { WriteVector(w, at); w.Write(reach); w.Write(hold); w.Write(kiss); });
 
         // ---------- Teammates ----------
 
@@ -814,15 +868,21 @@ namespace KennerZombies
 
         internal static System.Collections.IEnumerator UntilHostHas(Item item, string what, float most = 30f)
         {
-            if (!HeadlessMatch || IsHost || item == null)
+            // Every match with another player hosting, not just a headless one (a player host's copy gets the item a
+            // moment later too: a re-packed M1911 was drawn 27 ms before it, the draw refused and the hands left empty:
+            // user, 2026-12-01). A player host answers quickly; an older one that never does holds nothing up long
+            if (!Online || IsHost || item == null)
                 yield break;
+            if (!HeadlessMatch)
+                most = Mathf.Min(most, 6f);
             string id = item.Id.ToString();
             float from = Time.time, until = from + most;
             while (!HostHas.Contains(id) && Time.time < until)
                 yield return null;
-            if (!HostHas.Contains(id))
+            // Only a headless's late answer draws it again (and holds the loading screen: HandsPending)
+            if (!HostHas.Contains(id) && HeadlessMatch)
                 DrawnEarly.Add(id);
-            ZombiesDebug.Log($"draw: the headless {(HostHas.Contains(id) ? "had" : "hadn't confirmed")} the {what} after {Time.time - from:0.00} s");
+            ZombiesDebug.Log($"draw: the host {(HostHas.Contains(id) ? "had" : "hadn't confirmed")} the {what} after {Time.time - from:0.00} s");
         }
 
         private static void HostHasNow(string id)
@@ -919,6 +979,7 @@ namespace KennerZombies
             PlayersIn.Clear();
             HostHas.Clear();
             DrawnEarly.Clear();
+            Removing.Clear();
             PlayersReady.Clear();
             ZombiesPerks.ClearHandsSpeeds();
             GoNow = false;
@@ -968,8 +1029,12 @@ namespace KennerZombies
         /// <summary>An item taken off the local player outside EFT's own moves (the pockets swapped).</summary>
         internal static void ItemRemoved(Item item)
         {
-            if (item != null)
-                Send(Msg.ItemRemove, w => w.Write(item.Id.ToString()));
+            if (item == null)
+                return;
+            // The host loses it: if the same item comes back (a re-packed gun keeps its id), its "has it" from before
+            // doesn't count, or the draw doesn't wait and is refused
+            HostHas.Remove(item.Id.ToString());
+            Send(Msg.ItemRemove, w => w.Write(item.Id.ToString()));
         }
 
         // "slot|parentId|slotName" or "grid|parentId|gridId|x|y|rotated"
@@ -1224,13 +1289,22 @@ namespace KennerZombies
             // A Fika headless is the host every draw is checked by: the item must be there at once (its models took
             // 5-13 s to load there and the players' draws were refused meanwhile: "Could not find item"). Its models
             // load afterwards, for the observed player's hands.
-            if (!Headless)
+            // A grenade (or another thrown item) goes in at once too: a teammate's quick throw straight after the round's
+            // grenades arrive asked Fika for an item this game didn't have yet ("[CreateQuickGrenadeController]: Could
+            // not find item"). Its models are preloaded at match start (ZombiesGrenades.Preload) and loaded after
+            bool throwable = item.Template is ThrowWeapTemplate;
+            if (!Headless && !throwable)
                 yield return ZombiesItems.LoadModels(item);
+            for (float until = Time.time + 8f; Removing.Contains(item.Id.ToString()) && Time.time < until;)
+                yield return null;
             try
             {
-                // Already there (the kit sent again): left as it is
+                // Already there (the kit sent again): left as it is, its owner told so they don't wait for it
                 if (owner.InventoryController.Inventory.Equipment.GetAllItems().Any(i => i.Id == item.Id))
+                {
+                    SayItemHere(item);
                     yield break;
+                }
                 if (p[0] == "slot")
                 {
                     Slot slot = parent.Slots.FirstOrDefault(s => s.ID == p[2]);
@@ -1257,6 +1331,11 @@ namespace KennerZombies
                 // owner already holds it here, their hands rebuilt now that it's whole with its models in
                 ZombiesDebug.Log($"teammate's {w.LocalizedName()} arrived: {w.GetAllItems().Count()} parts ({string.Join(", ", w.Mods.Select(m => m.ShortName.Localized()))})");
             }
+            // A player hosting: it's in, with its models (a throwable's follow), so its owner can draw it now
+            if (!Headless)
+                SayItemHere(item);
+            if (!Headless && throwable)
+                yield return ZombiesItems.LoadModels(item);
             if (Headless)
             {
                 // Its models next, then the owner's game is told it can draw it (UntilHostHas). Told before the models
@@ -1265,10 +1344,18 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogInfo($"Zombies net (headless): {item.LocalizedName()} added to {owner.Profile?.Nickname} ({p[0]} {p[2]})");
                 float from = Time.time;
                 yield return ZombiesItems.LoadModels(item);
-                string id = item.Id.ToString();
-                Send(Msg.ItemHere, w => w.Write(id), always: true);
+                SayItemHere(item);
                 ZombiesDebug.Log($"headless: {item.LocalizedName()}'s models in after {Time.time - from:0.0} s, its owner told");
             }
+        }
+
+        /// <summary>The host only: its copy of the item's owner has it (that game can draw it: UntilHostHas).</summary>
+        private static void SayItemHere(Item item)
+        {
+            if (!IsHost || item == null)
+                return;
+            string id = item.Id.ToString();
+            Send(Msg.ItemHere, w => w.Write(id), always: true);
         }
 
         // A gun still in that player's hands here is never pulled out from under them: their "hands empty" can land
@@ -1284,11 +1371,16 @@ namespace KennerZombies
                 return;
             if (Holds(owner, item))
             {
+                Removing.Add(itemId);
                 ZombiesPlugin.Instance.StartCoroutine(RemoveOnceLetGo(owner, item));
                 return;
             }
             RemoveNow(item);
         }
+
+        // Items waiting to go (RemoveOnceLetGo): the same item added again meanwhile (a re-packed gun, a gun's copy
+        // replaced) waits for that, else it was "already there" and the late removal took it away for good
+        private static readonly HashSet<string> Removing = new HashSet<string>();
 
         private static bool Holds(Player owner, Item item)
         {
@@ -1319,7 +1411,14 @@ namespace KennerZombies
                 while (!done && Time.time < wait)
                     yield return null;
             }
-            RemoveNow(item);
+            try
+            {
+                RemoveNow(item);
+            }
+            finally
+            {
+                Removing.Remove(item.Id.ToString());
+            }
         }
 
         private static void RemoveNow(Item item)

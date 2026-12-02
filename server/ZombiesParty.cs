@@ -29,7 +29,7 @@ namespace KennerZombiesServer;
 /// </summary>
 [Injectable(InjectionType.Singleton)]
 public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSendService, ISptLogger<ZombiesPartyService> logger,
-    IServiceProvider services)
+    IServiceProvider services, KennerzPointsService points)
 {
     private const double MemberTimeout = 12, LeaderTimeout = 12, StaleAfter = 600, OnlineFor = 30, InviteFor = 90;
     // Spam stoppers: one invite every few seconds per player, and a wait before inviting someone again who said no
@@ -68,6 +68,8 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         [JsonPropertyName("id")] public string Id { get; set; } = "";
         [JsonPropertyName("name")] public string Name { get; set; } = "";
         [JsonPropertyName("ready")] public bool Ready { get; set; }
+        // In the party's match right now (a "playing" party: who's still in it, who could REJOIN)
+        [JsonPropertyName("inMatch")] public bool InMatch { get; set; }
         [JsonIgnore] public DateTime Seen { get; set; }
     }
 
@@ -75,10 +77,13 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
     {
         [JsonPropertyName("id")] public string Id { get; set; } = "";       // the leader's profile id (= Fika's match id)
         [JsonPropertyName("map")] public string Map { get; set; } = "";
-        [JsonPropertyName("state")] public string State { get; set; } = "open"; // open, starting, hosted
+        [JsonPropertyName("state")] public string State { get; set; } = "open"; // open, starting, hosted, playing
         // The Fika match the members join: a headless's profile id when a Fika headless hosts, else empty (= Id)
         [JsonPropertyName("fikaMatch")] public string FikaMatch { get; set; } = "";
         [JsonPropertyName("private")] public bool Private { get; set; }
+        // In the lobby screen (the leader's PLAY > CREATE LOBBY): false = a party on the main menu, each member free to
+        // customise and browse until the leader takes everyone in (user, 2026-11-30)
+        [JsonPropertyName("lobby")] public bool Lobby { get; set; }
         // The host's Fika mode: true = a free Fika headless hosts the match (when one is free), false = the host's game
         [JsonPropertyName("headless")] public bool Headless { get; set; }
         // The host's wonder weapon picks for the box (ids like "thundergun"; the Ray Gun is always in) and the "any
@@ -108,6 +113,7 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         public int Count;             // players in that match
         public int Round;             // the round their match is on
         public bool Raid;             // in a normal raid (their zombies game says so)
+        public bool Busy;             // hosting or joining a match right now (their zombies game says so)
         public string RaidMap = "";   // that normal raid's map
         public DateTime LastInvited;  // the last invite sent to them (one every 30 s while they're in a match)
         public bool NoInvites;        // invite pop-ups turned off in their F12
@@ -146,6 +152,8 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         [JsonPropertyName("raidMap")] public string RaidMap { get; set; } = ""; // normal mode, in a raid: its map
         [JsonPropertyName("requestParty")] public string? RequestParty { get; set; } // their private lobby the caller may ask to join
         [JsonPropertyName("requested")] public bool Requested { get; set; }          // the caller's ask is waiting there
+        [JsonPropertyName("level")] public int Level { get; set; } = 1;                  // zombies player level (ZombiesLevel.cs)
+        [JsonPropertyName("prestige")] public int Prestige { get; set; }
     }
 
     public class JoinRequest
@@ -257,6 +265,7 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
             me.Raid = req.Raid;
             me.RaidMap = req.RaidMap ?? "";
             me.NoInvites = req.NoInvites;
+            me.Busy = req.Busy == true;
             var toasts = new List<string>();
             StatsReply? statsReply = null;
             if (req.History is JsonElement history)
@@ -269,7 +278,7 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                     self.Name = req.Name;
                 // The leader's map screen: its selected map is the party's (sent with every call)
                 if (mine.Id == sessionId && mine.State == "open" && !string.IsNullOrEmpty(req.Map))
-                    mine.Map = req.Map;
+                    ChangeMap(mine, req.Map);
                 if (mine.Id == sessionId && mine.State == "open" && req.Headless != null)
                     mine.Headless = req.Headless.Value;
                 if (mine.Id == sessionId && mine.State == "open" && req.Wonder != null)
@@ -281,7 +290,11 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
             // came back to the menu: user, 2026-11-10, the only fix was a server restart). The leader is back, in no
             // match or raid, and says it isn't hosting: the party opens again (same players, all NOT READY). A member
             // like that whose leader has been silent a minute drops out of it instead, free to make a new lobby.
-            if (mine != null && mine.State != "open" && req.Busy == false && string.IsNullOrEmpty(me.Match) && !me.Raid
+            // A playing party (its match under way) stays together: once nobody's left in the match it's back in its lobby
+            // (user, 2026-11-30: "players should remain in party after a game over")
+            if (mine != null && mine.State == "playing" && req.Op != "done" && !mine.Members.Any(m => InMatch(m.Id, now)))
+                BackFromMatch(mine, now);
+            if (mine != null && mine.State != "open" && mine.State != "playing" && req.Busy == false && string.IsNullOrEmpty(me.Match) && !me.Raid
                 && req.Op is not ("start" or "hosted" or "done"))
             {
                 if (mine.Id == sessionId)
@@ -301,7 +314,27 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
             switch (req.Op)
             {
                 case "create":
-                    mine = Create(sessionId, req, now);
+                    mine = Create(sessionId, req, now, true);
+                    break;
+                case "lobby":
+                    // The leader's PLAY > OPEN LOBBY: the party goes into the lobby screen together, everyone NOT READY
+                    if (mine != null && mine.Id == sessionId && mine.State == "open" && !mine.Lobby)
+                    {
+                        mine.Lobby = true;
+                        foreach (Member m in mine.Members)
+                            m.Ready = false;
+                        logger.Info($"[Zombies] Party: {NameOf(sessionId)} took the party into the lobby ({mine.Members.Count} player(s))");
+                    }
+                    break;
+                case "menu":
+                    // The leader's BACK in the lobby: the party back to the main menu together (kept)
+                    if (mine != null && mine.Id == sessionId && mine.State == "open" && mine.Lobby)
+                    {
+                        mine.Lobby = false;
+                        mine.CountdownEnd = null;
+                        foreach (Member m in mine.Members)
+                            m.Ready = false;
+                    }
                     break;
                 case "join":
                     if (req.PartyId != null && _parties.TryGetValue(req.PartyId, out Party? p) && p.State == "open")
@@ -373,7 +406,7 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                     break;
                 case "map":
                     if (mine != null && mine.Id == sessionId && mine.State == "open" && !string.IsNullOrEmpty(req.Map))
-                        mine.Map = req.Map;
+                        ChangeMap(mine, req.Map);
                     break;
                 case "private":
                     if (mine != null && mine.Id == sessionId)
@@ -434,8 +467,9 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                         toasts.Add($"{who} said no. You can invite them again in {Math.Ceiling((until - now).TotalSeconds)} s.");
                         break;
                     }
+                    // An invite from the main menu makes a party there (not a lobby): user, 2026-11-30
                     if (mine == null)
-                        mine = Create(sessionId, req, now);
+                        mine = Create(sessionId, req, now, false);
                     me.LastInvite = now;
                     if (them != null)
                         them.LastInvited = now;
@@ -471,6 +505,14 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                             _invites.Remove(req.Target);
                         Tell(req.Target, $"{me.Name} removed you from the party.");
                         toasts.Add($"{NameOf(req.Target)} was removed from the party.");
+                        // Alone on the main menu: no party left (a one-player party greyed SOLO: 2026-11-30 co-op test).
+                        // Alone in the lobby stays a lobby, waiting for players
+                        if (!mine.Lobby && mine.Members.Count <= 1)
+                        {
+                            _parties.Remove(mine.Id);
+                            logger.Info($"[Zombies] Party: {NameOf(sessionId)}'s party ended, nobody left with them on the main menu");
+                            mine = null;
+                        }
                     }
                     break;
                 case "decline":
@@ -489,20 +531,35 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                 case "start":
                     // Only ever forward: the leader's "hosted" can come first (Fika's server is up that fast)
                     if (mine != null && mine.Id == sessionId && mine.State == "open")
+                    {
                         mine.State = "starting";
+                        // Its age counts from here: a party back from a match (or made) over 10 minutes before was
+                        // already "stale" the moment it started, and Prune removed it while it loaded, so the members
+                        // never saw "hosted" and never joined (user, 2026-12-01: "one loads in the other doesnt")
+                        mine.Made = now;
+                    }
                     break;
                 case "hosted":
                     if (mine != null && mine.Id == sessionId)
                     {
                         mine.State = "hosted";
+                        mine.Made = now;
                         mine.FikaMatch = req.FikaMatch ?? "";
                     }
                     break;
                 case "done":
+                    // Everyone's in: the party stays together through the match ("playing"), so a player who leaves it
+                    // can REJOIN, and they're all still a party after it (it used to end here)
                     if (mine != null && mine.Id == sessionId)
                     {
-                        _parties.Remove(mine.Id);
-                        mine = null;
+                        mine.State = "playing";
+                        mine.Made = now;
+                        mine.CountdownEnd = null;
+                        if (string.IsNullOrEmpty(mine.FikaMatch))
+                            mine.FikaMatch = mine.Id;
+                        foreach (Member m in mine.Members)
+                            m.Ready = false;
+                        logger.Info($"[Zombies] Party: {NameOf(sessionId)}'s party is playing ({mine.Members.Count} player(s), match {mine.FikaMatch})");
                     }
                     break;
             }
@@ -538,6 +595,9 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                         mine.Requests.Remove(rid);
                 requests = mine.Requests.Keys.Select(rid => new JoinRequest { Id = rid, Name = NameOf(rid) }).ToList();
             }
+            if (mine != null)
+                foreach (Member m in mine.Members)
+                    m.InMatch = mine.State == "playing" && InMatch(m.Id, now);
             return new Reply
             {
                 Requests = requests,
@@ -556,10 +616,10 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         }
     }
 
-    private Party Create(string sessionId, PartyRequest req, DateTime now)
+    private Party Create(string sessionId, PartyRequest req, DateTime now, bool lobby)
     {
         Leave(sessionId);
-        var party = new Party { Id = sessionId, Map = req.Map ?? "", Made = now, Private = req.Private };
+        var party = new Party { Id = sessionId, Map = req.Map ?? "", Made = now, Private = req.Private, Lobby = lobby };
         party.Members.Add(new Member { Id = sessionId, Name = req.Name ?? "Player", Seen = now });
         _parties[sessionId] = party;
         return party;
@@ -670,6 +730,8 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                 RequestParty = theirs != null && theirs != mine && theirs.State == "open" && theirs.Members.Count < MaxPlayers && !joinable ? theirs.Id : null,
                 Requested = theirs != null && theirs.Requests.ContainsKey(sessionId),
                 RaidMap = status == "normal" && ours && p!.Raid ? p.RaidMap : "",
+                Level = points.LevelOf(key).level,
+                Prestige = points.LevelOf(key).prestige,
             });
         }
         int Rank(PlayerInfo x) => x.Status is "match" or "zombies" ? 0 : x.Status == "normal" ? 1 : 2;
@@ -839,7 +901,7 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         if (p == null)
             return;
         if (p.Id == sessionId)
-            LeaderGone(p); // the next member becomes the host (only while the lobby's open)
+            LeaderGone(p); // the next member leads (only while the party's open)
         else
         {
             string name = p.Members.FirstOrDefault(m => m.Id == sessionId)?.Name ?? NameOf(sessionId);
@@ -858,24 +920,70 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
     }
 
     /// <summary>
-    /// The host left (or stopped calling): the lobby is disbanded and everyone goes back to the zombies menu (user,
-    /// 2026-11-10; it used to pass to the next player). Invites to it go too. A party already starting or hosted
-    /// belongs to the old host's match: it goes quietly.
+    /// The leader left (or stopped calling). An open party carries on: the next member leads it, back on the main menu,
+    /// everyone NOT READY (user, 2026-11-30: "hand over"; from 2026-11-10 it was disbanded). With one player left it ends.
+    /// A party already starting or hosted belongs to the old leader's match: it goes quietly. Invites to it follow it.
     /// </summary>
     private void LeaderGone(Party p)
     {
         string oldId = p.Id;
         string oldName = p.Members.FirstOrDefault(m => m.Id == oldId)?.Name ?? NameOf(oldId);
         _parties.Remove(oldId);
+        p.Members.RemoveAll(m => m.Id == oldId);
+        if ((p.State == "open" || p.State == "playing") && p.Members.Count >= 2)
+        {
+            Member next = p.Members[0];
+            p.Id = next.Id;
+            // The rest stay where they are (in the lobby if it was open: user, 2026-11-30 "disband ... the rest stay in the
+            // create lobby but leadership is handed over"); a playing party keeps its match (the old leader's raid, or the
+            // headless's) for REJOIN
+            if (p.State == "open")
+                p.FikaMatch = "";
+            else if (string.IsNullOrEmpty(p.FikaMatch))
+                p.FikaMatch = oldId;
+            p.CountdownEnd = null;
+            p.Requests.Clear();
+            foreach (Member m in p.Members)
+                m.Ready = false;
+            _parties[p.Id] = p;
+            foreach (Invite inv in _invites.Values)
+                if (inv.PartyId == oldId)
+                    inv.PartyId = p.Id;
+            foreach (Member m in p.Members)
+                Tell(m.Id, m.Id == p.Id ? $"{oldName} left: you lead the party now." : $"{oldName} left: {next.Name} leads the party now.");
+            logger.Info($"[Zombies] Party: {oldName} left, {next.Name} leads the party ({p.Members.Count} player(s))");
+            return;
+        }
         foreach (var (target, inv) in _invites.ToList())
             if (inv.PartyId == oldId)
                 _invites.Remove(target);
         if (p.State == "open")
             foreach (Member m in p.Members)
-                if (m.Id != oldId)
-                    Tell(m.Id, $"{oldName} disbanded the lobby.");
+                Tell(m.Id, $"{oldName} left: the party has ended.");
         p.Members.Clear();
-        logger.Info($"[Zombies] Party: {oldName}'s lobby disbanded");
+        logger.Info($"[Zombies] Party: {oldName}'s party ended");
+    }
+
+    // In a zombies match right now (or on the way into one), by what their game last said, recently
+    private bool InMatch(string id, DateTime now) =>
+        _seen.TryGetValue(id, out Presence? pr) && (now - pr.Seen).TotalSeconds < 30 && (!string.IsNullOrEmpty(pr.Match) || pr.Busy || pr.Raid);
+
+    // The party's match is over for everyone: back on the main menu together, same players, all NOT READY (user,
+    // 2026-11-30: "when game is over all players should return to the main menu in party")
+    private void BackFromMatch(Party p, DateTime now)
+    {
+        p.State = "open";
+        p.Lobby = false;
+        p.FikaMatch = "";
+        p.CountdownEnd = null;
+        p.Made = now;
+        foreach (Member m in p.Members)
+        {
+            m.Ready = false;
+            m.InMatch = false;
+            Tell(m.Id, "Back from the match: you're still a party.");
+        }
+        logger.Info($"[Zombies] Party: {NameOf(p.Id)}'s party is back from its match ({p.Members.Count} player(s))");
     }
 
     private void ReopenDead(Party p, DateTime now)
@@ -892,14 +1000,51 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         }
     }
 
+    // The leader picked another map: everyone readies up again for it (user, 2026-11-29: "changing map should reset ready
+    // up status")
+    private void ChangeMap(Party p, string map)
+    {
+        if (string.Equals(p.Map, map, StringComparison.Ordinal))
+            return;
+        bool hadOne = !string.IsNullOrEmpty(p.Map);
+        p.Map = map;
+        if (!hadOne)
+            return;
+        foreach (Member m in p.Members.Where(m => m.Id != p.Id && m.Ready))
+        {
+            m.Ready = false;
+            Tell(m.Id, "The leader changed the map: ready up again.");
+        }
+    }
+
     // Players who stopped calling drop out; a party whose leader stopped closes. Hosted parties stay a while (the
     // games are loading the map, not calling). Old invites, and invites to parties that are gone, go too
     private void Prune(DateTime now)
     {
         foreach (Party p in _parties.Values.ToList())
         {
-            if ((now - p.Made).TotalSeconds > StaleAfter)
+            // A playing party lives while its players call (a match runs long); one gone 2 minutes leaves it
+            if (p.State == "playing")
             {
+                foreach (Member gone in p.Members.Where(m => (now - m.Seen).TotalSeconds > 120).ToList())
+                {
+                    if (gone.Id == p.Id)
+                        LeaderGone(p);
+                    else
+                        p.Members.Remove(gone);
+                }
+                if (p.Members.Count == 0)
+                    _parties.Remove(p.Id);
+                continue;
+            }
+            // Only a party stuck starting or hosted goes stale: an open one lives while its players call (a party on the
+            // main menu can sit there for long while its players customise)
+            if (p.State != "open" && (now - p.Made).TotalSeconds > StaleAfter)
+            {
+                // Never quietly: this ended parties mid-start, unseen (2026-12-01)
+                logger.Info($"[Zombies] Party: {NameOf(p.Id)}'s party ended, stuck '{p.State}' for {(now - p.Made).TotalMinutes:0} min");
+                foreach (Member m in p.Members)
+                    Tell(m.Id, "The match never started: make or join a new lobby.");
                 _parties.Remove(p.Id);
                 continue;
             }

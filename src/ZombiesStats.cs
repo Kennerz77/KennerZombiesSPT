@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -6,6 +6,7 @@ using Comfort.Common;
 using EFT;
 using EFT.Ballistics;
 using EFT.InputSystem;
+using EFT.InventoryLogic;
 using HarmonyLib;
 using UnityEngine;
 
@@ -24,7 +25,21 @@ namespace KennerZombies
         public class Stats
         {
             public int Kills, Headshots, KnifeKills, Earned, Spent, Doors = 0, Downs, Revives = 0, Boards;
+            // Weapon mastery: [kills, headshots] with each gun (its template), your own only (ZombiesMastery)
+            public Dictionary<string, int[]> Guns = new Dictionary<string, int[]>();
+            // Their zombies level and prestige (sent with the stats)
+            public int Level = 1, Prestige;
+            // Challenges (your own, counted here: ZombiesChallenges.ThisMatch)
+            public int BoxSpins, PaPs, PerksBought, WebFreezes, WonderKills, ExplosiveKills;
+            // The power-up and perk challenges (user, 2026-11-28): power-ups you picked up (all, Nukes, Max Ammos), kills
+            // during Insta-Kill, points earned during Double Points, box spins in a Fire Sale, kills while a Monkey Bomb is
+            // out, and whether you held four perks at once this match
+            // MonkeyKills: kills by a Monkey Bomb's own blast (user, 2026-11-28: "should just be kills with monkey bomb")
+            public int PowerUps, Nukes, MaxAmmos, InstaKills, DoubleEarned, FireSaleSpins, MonkeyKills, FullHouse;
         }
+
+        /// <summary>The level and prestige on each scoreboard name, by name (filled with the rows).</summary>
+        public static readonly Dictionary<string, (int level, int prestige)> BoardLevels = new Dictionary<string, (int, int)>();
 
         private static readonly Dictionary<string, Stats> ByPlayer = new Dictionary<string, Stats>();
         private static bool _hooked, _inventoryPatched;
@@ -44,7 +59,7 @@ namespace KennerZombies
         public static int[] MineForNet()
         {
             Stats s = Mine;
-            return new[] { s.Kills, s.Headshots, s.KnifeKills, s.Earned, s.Spent, s.Doors, s.Downs, s.Revives, s.Boards };
+            return new[] { s.Kills, s.Headshots, s.KnifeKills, s.Earned, s.Spent, s.Doors, s.Downs, s.Revives, s.Boards, ZombiesLevel.Level, ZombiesLevel.Prestige };
         }
 
         /// <summary>A teammate's stats as their game sent them: their row on every board here.</summary>
@@ -62,6 +77,11 @@ namespace KennerZombies
             s.Downs = v[6];
             s.Revives = v[7];
             s.Boards = v[8];
+            if (v.Length >= 11)
+            {
+                s.Level = v[9];
+                s.Prestige = v[10];
+            }
         }
 
         public static void LogMine()
@@ -80,6 +100,7 @@ namespace KennerZombies
 
         public static void Reset()
         {
+            ZombiesChallenges.NewMatch();
             ByPlayer.Clear();
             ZombiesTeam.ResetRoster();
             if (!_hooked)
@@ -106,13 +127,52 @@ namespace KennerZombies
             if (ZombiesNet.Online && !ZombiesNet.IsHost)
                 return;
             byte wonder = Wonder(damage, aggressor);
+            // An explosive's kill (challenges): carried in the wonder byte's top bit, so a teammate's kill message has it too
+            if (!knife && (damage.DamageType == EDamageType.Explosion || damage.DamageType == EDamageType.GrenadeFragment))
+                wonder |= ExplosiveBit;
+            // A Monkey Bomb's own kill (its blast's damage carries the monkey as its weapon)
+            if (!knife && ZombiesMonkey.Is(damage.Weapon))
+                wonder |= MonkeyBit;
+            string gun = knife ? "" : GunOf(damage, aggressor);
+            // Alternate ammo now goes off on the HIT (ZombiesAltAmmo.OnHit), not the kill (user, 2026-12-01, BO3)
+            string id = "";
+            Vector3 at = victim.Transform.position;
             if (aggressor.IsYourPlayer)
-                Killed(head, knife, wonder);
+                Killed(head, knife, wonder, gun);
             else
-                ZombiesNet.KillBy(aggressor.ProfileId, head, knife, wonder);
+                ZombiesNet.KillBy(aggressor.ProfileId, head, knife, wonder, gun, id, at);
         }
 
-        public const byte NoWonder = 0, RayGun = 1, Thundergun = 2;
+        /// <summary>The host: a kill to this player for a zombie that didn't die (Turned on the killing hit).</summary>
+        internal static void CreditKill(Player by, bool head, Weapon gun)
+        {
+            string key = gun != null ? ZombiesMastery.KeyOf(gun) : "";
+            if (by.IsYourPlayer)
+                Killed(head, false, NoWonder, key);
+            else
+                ZombiesNet.KillBy(by.ProfileId, head, false, NoWonder, key, "", Vector3.zero);
+        }
+
+        public const byte NoWonder = 0, RayGun = 1, Thundergun = 2, ExplosiveBit = 0x80, MonkeyBit = 0x40;
+
+        // The gun that made the kill, for weapon mastery: the damage's weapon when it's a gun (a grenade or a knife isn't),
+        // else the gun the killer holds; "" for none
+        private static string GunOf(DamageInfo damage, IPlayer aggressor)
+        {
+            try
+            {
+                // The mastery key, so the M16 counts apart from the M4A1 (same EFT template)
+                if (damage.Weapon is Weapon w)
+                    return ZombiesMastery.KeyOf(w);
+                if (damage.Weapon == null && aggressor is Player p && p.HandsController?.Item is Weapon held)
+                    return ZombiesMastery.KeyOf(held);
+            }
+            catch
+            {
+                // No gun to credit
+            }
+            return "";
+        }
 
         // Which wonder weapon made the kill (its own kill lines): the damage's weapon, else what the killer holds
         private static byte Wonder(DamageInfo damage, IPlayer aggressor)
@@ -133,12 +193,40 @@ namespace KennerZombies
         private static readonly System.Collections.Generic.Queue<float> _recent = new System.Collections.Generic.Queue<float>();
 
         /// <summary>A zombie killed by the local player (here, or told by the host).</summary>
-        public static void Killed(bool head, bool knife, byte wonder = NoWonder)
+        public static void Killed(bool head, bool knife, byte wonder = NoWonder, string gun = "")
         {
             Stats me = Mine;
+            // The crosshair's X turns red for a kill
+            if (!knife)
+                ZombiesFireMode.MarkHit(true);
+            // The perk trees: Deadshot's Bullseye, PHD's Demolitionist (points on top), Jugger-Nog's Second Wind
+            int bonus = (head ? ZombiesPerkTree.HeadshotPoints : 0) + ((wonder & ExplosiveBit) != 0 ? ZombiesPerkTree.ExplosivePoints : 0);
+            if (bonus > 0 && ZombiesMatch.Active)
+                ZombiesMatch.AddPoints(bonus);
+            if (ZombiesPerkTree.On("jugg", "jugg_capb"))
+                ZombiesSlaps.Heal(15f); // Second Wind: 15 health a kill
+            bool explosive = (wonder & ExplosiveBit) != 0;
+            bool byMonkey = (wonder & MonkeyBit) != 0;
+            wonder = (byte)(wonder & ~(ExplosiveBit | MonkeyBit));
             me.Kills++;
+            if (ZombiesPowerUps.InstaKillOn)
+                me.InstaKills++;
+            if (byMonkey)
+                me.MonkeyKills++;
+            if (explosive && wonder == NoWonder && !ZombiesMastery.IsWonder(gun))
+                me.ExplosiveKills++;
+            if (!knife && (wonder != NoWonder || ZombiesMastery.IsWonder(gun)))
+                me.WonderKills++;
             if (head)
                 me.Headshots++;
+            if (!string.IsNullOrEmpty(gun))
+            {
+                if (!me.Guns.TryGetValue(gun, out int[] g))
+                    me.Guns[gun] = g = new int[2];
+                g[0]++;
+                if (head)
+                    g[1]++;
+            }
             // The original's kill lines: a streak (5 in 4 s), insta-kills, headshots, now and then
             _recent.Enqueue(Time.time);
             while (_recent.Count > 0 && Time.time - _recent.Peek() > 4f)
@@ -233,6 +321,7 @@ namespace KennerZombies
                 Color colour = ScoresHud.PlayerColours[Mathf.Clamp(ZombiesTeam.ColourOf(id, alive ? p : null), 1, 4) - 1];
                 bool mine = id == myId;
                 Stats st = mine || ByPlayer.ContainsKey(id) ? Of(id) : null;
+                BoardLevels[name] = mine ? (ZombiesLevel.Level, ZombiesLevel.Prestige) : st != null ? (st.Level, st.Prestige) : (1, 0);
                 int score = Score(st, rounds);
                 int points = mine ? ZombiesMatch.Points : alive ? PointsOf(p) : ZombiesNet.TeamPoints.TryGetValue(id, out int last) ? last : 0;
                 string[] values = st == null
@@ -321,7 +410,16 @@ namespace KennerZombies
                     GUI.DrawTexture(new Rect(r.x + 8f * k, r.y + 2f * k, r.width * 0.5f, r.height - 4f * k), ZombiesUi.Tex(ZombiesUi.SweepLeft));
                 }
                 GUI.color = was;
-                ZombiesHud.Label(new Rect(x + 18f * k, ry, nameW - 20f * k, rowH), $"{rank}. {name}" + (mine ? "  (YOU)" : ""), _nameStyle, colour, k);
+                ZombiesHud.Label(new Rect(x + 18f * k, ry, nameW - 100f * k, rowH), $"{rank}. {name}" + (mine ? "  (YOU)" : ""), _nameStyle, colour, k);
+                // Their prestige badge and level on the card (user, 2026-11-26)
+                if (BoardLevels.TryGetValue(name, out var lp))
+                {
+                    GUI.DrawTexture(new Rect(x + nameW - 84f * k, ry + rowH / 2f - 17f * k, 34f * k, 34f * k), ZombiesLevel.Icon(lp.prestige));
+                    if (ZombiesLevel.IsMax(lp.level, lp.prestige))
+                        ZombiesLevel.RainbowLabel(new Rect(x + nameW - 48f * k, ry, 46f * k, rowH), "MAX", _cell, 2f * k);
+                    else
+                        ZombiesHud.Label(new Rect(x + nameW - 48f * k, ry, 46f * k, rowH), lp.level.ToString(), _cell, ZombiesLevel.NameColour(lp.prestige) ?? Color.white, k);
+                }
                 for (int c = 0; c < Columns.Length; c++)
                     ZombiesHud.Label(new Rect(x + nameW + c * colW, ry, colW, rowH), values[c], _cell, c == 0 ? ZombiesHud.Gold : Color.white, k);
                 ry += rowH + gap;
@@ -339,6 +437,10 @@ namespace KennerZombies
             _head.alignment = TextAnchor.MiddleRight;
             GUI.Label(new Rect(x, y + h - 36f * k, w, 30f * k), $"SESSION TIME ELAPSED  {SessionTime()}", _head);
             _head.alignment = TextAnchor.MiddleCenter;
+            // The pinned challenge, its count live (user, 2026-11-27: "tab scoreboard should also show your current pinned
+            // task or challenge"), ABOVE the board: in co-op the board grows down with 4 players (user, 2026-11-27)
+            if (!force)
+                ZombiesChallenges.DrawPinned((Screen.width - 445f * k) * 0.5f, Mathf.Max(8f * k, y - 18f * k - 112f * k - 14f * k));
         }
 
         private static GUIStyle _nameStyle;

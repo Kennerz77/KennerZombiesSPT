@@ -24,16 +24,16 @@ namespace KennerZombies
             "Rebuilding a barricade pays 10 points a board, up to 500 points a round.",
             "Knife kills are worth 130 points, headshot kills 100, other kills 50.",
             "Go prone in front of a perk machine for 100 free points, once per machine.",
-            "Three slaps and you're down. Jugger-Nog lets you take five.",
+            "Zombies hit harder every round. Jugger-Nog gives you 100 more health.",
             "Get clear of the zombies for a few seconds and your slaps heal.",
             "You lose every perk you hold if you go down.",
             "Playing solo? Quick Revive picks you back up when you go down. You can buy it three times a match.",
             "Speed Cola: reloads twice as fast and gets your gun out quicker.",
-            "Double Tap Root Beer: twice the damage and a faster rate of fire.",
+            "Double Tap Root Beer: a faster rate of fire. Dr. K's Lab can make every bullet count twice.",
             "Stamin-Up: run faster and sprint for longer.",
             "Deadshot Daiquiri: your shots spread far less, so firing from the hip hits where you look.",
             "Mule Kick: carry a third gun.",
-            "Without PHD Flopper, your own explosions hurt you. With it, your knife explodes too.",
+            "Without PHD Flopper, your own explosions and long falls hurt you. With it, they never do.",
             "Widow's Wine: when a zombie hits you, one of your grenades bursts into webs that hold every zombie nearby.",
             "Pack-a-Punch (5000) makes a gun far stronger. Take it back within 15 seconds or it's gone.",
             "The mystery box costs 950. If the teddy bear shows up, the box moves somewhere else.",
@@ -103,6 +103,12 @@ namespace KennerZombies
                 _head = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold, alignment = TextAnchor.LowerLeft };
                 _body = new GUIStyle(GUI.skin.label) { wordWrap = true, alignment = TextAnchor.UpperLeft };
                 _shadow = new GUIStyle(_body);
+            }
+            // EFT's Bender (it was IMGUI's default, Arial-like: user's list, 2026-11-26)
+            if (_body.font == null && ZombiesUi.ImguiFont(false) != null)
+            {
+                _head.font = ZombiesUi.ImguiFont(true);
+                _body.font = _shadow.font = ZombiesUi.ImguiFont(false);
             }
             _head.fontSize = Mathf.RoundToInt(18f * s);
             _body.fontSize = _shadow.fontSize = Mathf.RoundToInt(20f * s);

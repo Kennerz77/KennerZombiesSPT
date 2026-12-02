@@ -11,7 +11,7 @@ namespace KennerZombies
     /// </summary>
     internal static class ZombiesExfilUi
     {
-        private const string Name = "Basement Exfil";
+        private const string Name = "Exfil";
         private static readonly AccessTools.FieldRef<ExitTimerPanel, ExfiltrationPoint> Point = AccessTools.FieldRefAccess<ExitTimerPanel, ExfiltrationPoint>("_point");
 
         public static void Patch(Harmony harmony)

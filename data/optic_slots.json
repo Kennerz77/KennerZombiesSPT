@@ -1,0 +1,232 @@
+{
+ "m1911": {
+  "mod_mount_000": {
+   "lateral": 0.0,
+   "height": 0.042,
+   "top": true
+  },
+  "mod_mount_001": {
+   "lateral": 0.0,
+   "height": 0.019,
+   "top": true
+  },
+  "mod_reciever/mod_sight_front": {
+   "lateral": 0.0,
+   "height": 0.013,
+   "top": true
+  },
+  "mod_reciever/mod_sight_rear": {
+   "lateral": 0.0,
+   "height": 0.014,
+   "top": true
+  }
+ },
+ "m4a1": {
+  "mod_reciever/mod_scope": {
+   "lateral": 0.006,
+   "height": 0.059,
+   "top": true
+  },
+  "mod_reciever/mod_sight_rear": {
+   "lateral": 0.006,
+   "height": 0.13,
+   "top": true
+  }
+ },
+ "ak74n": {
+  "mod_mount_000": {
+   "lateral": 0.036,
+   "height": -0.009,
+   "top": false
+  },
+  "mod_reciever/mod_mount": {
+   "lateral": 0.011,
+   "height": 0.04,
+   "top": true
+  },
+  "mod_sight_rear": {
+   "lateral": 0.011,
+   "height": -0.073,
+   "top": false
+  },
+  "mod_sight_rear/mod_sight_rear": {
+   "lateral": 0.011,
+   "height": -0.021,
+   "top": false
+  }
+ },
+ "sa58": {
+  "mod_handguard/mod_mount_000": {
+   "lateral": 0.015,
+   "height": 0.083,
+   "top": false
+  },
+  "mod_handguard/mod_mount_001": {
+   "lateral": 0.004,
+   "height": 0.062,
+   "top": true
+  },
+  "mod_handguard/mod_mount_002": {
+   "lateral": 0.035,
+   "height": 0.062,
+   "top": false
+  },
+  "mod_handguard/mod_scope": {
+   "lateral": 0.015,
+   "height": 0.022,
+   "top": false
+  },
+  "mod_sight_rear": {
+   "lateral": 0.016,
+   "height": -0.206,
+   "top": false
+  }
+ },
+ "mp5": {
+  "mod_reciever/mod_mount": {
+   "lateral": 0.004,
+   "height": -0.101,
+   "top": false
+  },
+  "mod_reciever/mod_sight_rear": {
+   "lateral": 0.004,
+   "height": -0.112,
+   "top": false
+  }
+ },
+ "svds": {
+  "mod_barrel/mod_muzzle/mod_sight_front": {
+   "lateral": 0.003,
+   "height": -0.152,
+   "top": false
+  },
+  "mod_barrel/mod_mount": {
+   "lateral": 0.003,
+   "height": -0.137,
+   "top": false
+  },
+  "mod_mount_000": {
+   "lateral": 0.019,
+   "height": 0.071,
+   "top": false
+  },
+  "mod_mount_000/mod_scope": {
+   "lateral": 0.003,
+   "height": 0.133,
+   "top": true
+  },
+  "mod_mount_000/mod_scope/mod_scope": {
+   "lateral": 0.003,
+   "height": 0.179,
+   "top": true
+  },
+  "mod_mount_001": {
+   "lateral": 0.003,
+   "height": -0.116,
+   "top": false
+  },
+  "mod_mount_001/mod_sight_rear": {
+   "lateral": 0.003,
+   "height": -0.081,
+   "top": false
+  },
+  "mod_mount_002": {
+   "lateral": 0.019,
+   "height": 0.029,
+   "top": false
+  }
+ },
+ "glock18c": {
+  "mod_mount": {
+   "lateral": 0.0,
+   "height": -0.016,
+   "top": false
+  },
+  "mod_reciever/mod_sight_front": {
+   "lateral": 0.001,
+   "height": 0.032,
+   "top": true
+  },
+  "mod_reciever/mod_sight_rear": {
+   "lateral": 0.001,
+   "height": 0.032,
+   "top": true
+  }
+ },
+ "mosin": {
+  "mod_barrel/mod_sight_front": {
+   "lateral": 0.012,
+   "height": -0.06,
+   "top": false
+  },
+  "mod_barrel/mod_sight_rear": {
+   "lateral": 0.012,
+   "height": -0.053,
+   "top": false
+  },
+  "mod_mount": {
+   "lateral": 0.034,
+   "height": 0.0,
+   "top": false
+  }
+ },
+ "mdr": {
+  "mod_handguard/mod_mount_000": {
+   "lateral": 0.0,
+   "height": 0.203,
+   "top": true
+  },
+  "mod_handguard/mod_mount_001": {
+   "lateral": 0.02,
+   "height": 0.176,
+   "top": false
+  },
+  "mod_handguard/mod_mount_002": {
+   "lateral": 0.02,
+   "height": 0.176,
+   "top": false
+  },
+  "mod_handguard/mod_sight_front": {
+   "lateral": 0.0,
+   "height": 0.137,
+   "top": true
+  },
+  "mod_scope": {
+   "lateral": 0.0,
+   "height": 0.138,
+   "top": true
+  },
+  "mod_sight_rear": {
+   "lateral": 0.0,
+   "height": 0.063,
+   "top": true
+  }
+ },
+ "m1a": {
+  "mod_barrel/mod_muzzle/mod_sight_front": {
+   "lateral": 0.007,
+   "height": -0.049,
+   "top": false
+  },
+  "mod_mount": {
+   "lateral": 0.028,
+   "height": -0.059,
+   "top": false
+  },
+  "mod_sight_rear": {
+   "lateral": 0.007,
+   "height": -0.166,
+   "top": false
+  },
+  "mod_stock/mod_mount": {
+   "lateral": 0.007,
+   "height": -0.249,
+   "top": false
+  },
+  "mod_stock/mod_mount/mod_scope": {
+   "lateral": 0.008,
+   "height": -0.022,
+   "top": false
+  }
+ }
+}

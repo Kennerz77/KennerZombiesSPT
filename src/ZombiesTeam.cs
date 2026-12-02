@@ -305,11 +305,44 @@ namespace KennerZombies
             return Colours.TryGetValue(id, out int now) ? now : 1;
         }
 
+        // ---------- Teammates' health over their heads, close up (user, 2026-11-29: "seeing each others health bar on team
+        // mates ... small and when close go below the name and push the name up ... when far ... still the coloured dot").
+        // Each game sends its own health (a byte, 0..255 of full) when it moves 2% or every 3 s ----------
+        private const string HealthChannel = "kz_hp";
+        private const float HealthRange = 12f;
+        private static readonly Dictionary<string, (float frac, float at)> Healths = new Dictionary<string, (float, float)>();
+        private static bool _hpListening;
+        private static float _hpSent = -1f, _hpSentAt = -10f;
+
+        private static void ShareHealth()
+        {
+            if (!_hpListening)
+            {
+                _hpListening = true;
+                ZombiesNet.ListenMod(HealthChannel, (from, data) =>
+                {
+                    if (!string.IsNullOrEmpty(from) && data != null && data.Length > 0)
+                        Healths[from] = (data[0] / 255f, Time.time);
+                });
+            }
+            if (!ZombiesNet.Online || !ZombiesMatch.Active)
+                return;
+            float max = Mathf.Max(1f, ZombiesSlaps.MaxHealth);
+            float frac = ZombiesDowned.Mine == ZombiesDowned.State.Up ? Mathf.Clamp01(ZombiesSlaps.Health / max) : 0f;
+            if (Mathf.Abs(frac - _hpSent) < 0.02f && Time.time - _hpSentAt < 3f)
+                return;
+            _hpSent = frac;
+            _hpSentAt = Time.time;
+            ZombiesNet.SendMod(HealthChannel, new[] { (byte)Mathf.RoundToInt(frac * 255f) });
+        }
+
         public static void DrawTags()
         {
             Camera cam = Camera.main;
             if (cam == null)
                 return;
+            if (Event.current.type == EventType.Repaint)
+                ShareHealth();
             if (_style == null)
             {
                 _style = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, clipping = TextClipping.Overflow };
@@ -329,11 +362,24 @@ namespace KennerZombies
                 Color c = ScoresHud.PlayerColours[Colour(p) - 1];
                 if (s.z <= NameRange)
                 {
+                    // Close: their health bar where the name was, the name pushed up over it
+                    bool bar = s.z <= HealthRange && Healths.TryGetValue(p.ProfileId, out var hp) && Time.time - hp.at < 10f;
+                    float ny = bar ? y - 8f * k : y;
                     string name = p.Profile?.Nickname ?? "";
                     _style.normal.textColor = new Color(0f, 0f, 0f, 0.7f);
-                    GUI.Label(new Rect(x - 150f + 1f, y - 12f * k + 1f, 300f, 24f * k), name, _style);
+                    GUI.Label(new Rect(x - 150f + 1f, ny - 12f * k + 1f, 300f, 24f * k), name, _style);
                     _style.normal.textColor = c;
-                    GUI.Label(new Rect(x - 150f, y - 12f * k, 300f, 24f * k), name, _style);
+                    GUI.Label(new Rect(x - 150f, ny - 12f * k, 300f, 24f * k), name, _style);
+                    if (bar && Healths.TryGetValue(p.ProfileId, out var h))
+                    {
+                        float bw = 56f * k, bh = 4f * k;
+                        var back = new Rect(x - bw * 0.5f, ny + 9f * k, bw, bh);
+                        GUI.color = new Color(0f, 0f, 0f, 0.65f);
+                        GUI.DrawTexture(new Rect(back.x - 1f, back.y - 1f, back.width + 2f, back.height + 2f), Texture2D.whiteTexture);
+                        GUI.color = Color.Lerp(new Color(0.85f, 0.15f, 0.1f), new Color(0.35f, 0.9f, 0.35f), h.frac);
+                        GUI.DrawTexture(new Rect(back.x, back.y, back.width * Mathf.Clamp01(h.frac), back.height), Texture2D.whiteTexture);
+                        GUI.color = Color.white;
+                    }
                 }
                 else
                 {

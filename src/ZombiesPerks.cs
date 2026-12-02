@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
@@ -14,7 +14,7 @@ namespace KennerZombies
     /// <summary>
     /// The original's perks in a zombies match, bought at the layout's perk machines (they need the power; Quick Revive has its own
     /// machine rules, QuickReviveMachine). Four at most; going down loses them all, as in the original. What each does:
-    /// - Jugger-Nog: 5 slaps to go down, not 3 (ZombiesSlaps).
+    /// - Jugger-Nog: 100 more health, 250 not 150 (ZombiesSlaps).
     /// - Speed Cola: reloads 2.2x as fast, guns swap out and in twice as fast again (on top of everyone's quicker swap).
     /// - Double Tap II: every bullet does double damage, a fifth more fire rate.
     /// - Stamin-Up: moving 20% faster (walking and sprinting), sprinting lasts twice as long.
@@ -48,13 +48,27 @@ namespace KennerZombies
         };
 
         /// <summary>the original's four, or the map's own (its layout's MaxPerks).</summary>
-        public static int MaxPerks => ZombiesMatch.MaxPerksHere;
-        private const float SpeedColaReload = 2.2f, SpeedColaDraw = 2f, DoubleTapRate = 1.33f, StaminUpWalk = 1.35f; // was 1.2 ("even quicker", the user 2026-11-08)
+        // The map's own number (user, 2026-11-27: "set perk limit to 5 on stronghold"; was held to 4 on 2026-11-26), 9 at most
+        public static int MaxPerks => Math.Min(9, ZombiesMatch.MaxPerksHere);
+        // The base perks at the original's strength (user, 2026-11-27: Speed Cola was 2.2 / 2, Stamin-Up 1.35, Double Tap
+        // doubled damage too): the numbers and Dr. K's Lab upgrades live in ZombiesPerkTree
+        private const float DoubleTapRate = ZombiesPerkTree.DoubleTapRate;
 
         private static readonly HashSet<string> Owned = new HashSet<string>();
         private static bool _patched;
 
         public static bool Has(string id) => Owned.Contains(id) || ZombiesSlaps.HasPerk(id);
+
+        /// <summary>The gun in your hands is Mule Kick's third gun (the one in the holster slot, with the perk).</summary>
+        public static bool HoldingThirdGun
+        {
+            get
+            {
+                Player me = Me;
+                return Has("mule") && me?.HandsController?.Item is EFT.InventoryLogic.Weapon w
+                       && me.InventoryController.Inventory.Equipment.GetSlot(EFT.InventoryLogic.EquipmentSlot.Holster).ContainedItem == w;
+            }
+        }
 
         /// <summary>Perks held (Quick Revive counted, Perk Beverages' too), for the four-perk limit.</summary>
         public static int Count => All.Count(p => Has(p.Id)) + (ZombiesDowned.HasQuickRevive() ? 1 : 0);
@@ -71,6 +85,18 @@ namespace KennerZombies
             _looked = true;
             _perkDef = AccessTools.TypeByName("PerkBeverages.PerkDef");
             _perkDrink = AccessTools.TypeByName("PerkBeverages.PerkDrink");
+        }
+
+        /// <summary>Every perk's bottle template (Perk Beverages' PerkDef.All), none without that mod.</summary>
+        public static List<string> AllBottles()
+        {
+            Look();
+            var list = new List<string>();
+            if (_perkDef?.GetField("All")?.GetValue(null) is Array defs)
+                foreach (object d in defs)
+                    if (Traverse.Create(d).Field("Bottle").GetValue<string>() is string b && !string.IsNullOrEmpty(b))
+                        list.Add(b);
+            return list;
         }
 
         // The perk's bottle template (Perk Beverages' PerkDef.All: Id -> Bottle), or none
@@ -236,11 +262,33 @@ namespace KennerZombies
             }
         }
 
+        // A perk given without its drink (the cheat menu, F12): its icon on the HUD too. Perk Beverages draws the icons from
+        // its own list (PerkDrink.Order), filled only by drinking (user, 2026-11-26: "every perk" showed no icons). Only
+        // for perks it has (a PerkDef); never twice
+        private static void ShowBeverageIcon(string id)
+        {
+            try
+            {
+                Look();
+                if (_perkDrink == null || BottleOf(id) == null)
+                    return;
+                if (_perkDrink.GetField("Order", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) is List<string> order && !order.Contains(id))
+                    order.Add(id);
+                if (_perkDrink.GetField("Owned", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) is HashSet<string> owned)
+                    owned.Add(id);
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"perks: {id}'s icon not shown ({e.Message})");
+            }
+        }
+
         public static Perk Find(string id) => All.FirstOrDefault(p => p.Id == id);
 
         public static void Give(string id)
         {
             Owned.Add(id);
+            ShowBeverageIcon(id);
             ZombiesPlugin.Log.LogInfo($"Zombies perks: {Find(id)?.Name ?? id}");
             ZombiesVox.Perk(id);
             ResetHandSpeeds();
@@ -249,11 +297,21 @@ namespace KennerZombies
         /// <summary>Down: every perk lost .</summary>
         public static void LoseAll()
         {
+            // Mule Kick from either our machine or a Perk Beverages bottle (Has, asked before the bottles' perks are
+            // cleared): going down with a drunk Mule Kick kept the third gun and the last stand M1911 found no room
+            // (user, 2026-11-30)
+            bool mule = Has("mule");
+            // Every perk held, bought or drunk (a drunk one only lives in Perk Beverages): what Second Chance / Phoenix
+            // can give back
+            var held = All.Where(p => Has(p.Id)).Select(p => p.Id).Union(Owned).ToList();
             ClearBeverages();
-            if (Owned.Count == 0)
-                return;
-            if (Owned.Contains("mule"))
+            // Mule Kick's Keep It: the third gun stays
+            if (mule && !ZombiesPerkTree.KeepThirdGun)
                 LoseThirdGun();
+            if (held.Count == 0)
+                return;
+            LostAtDown.Clear();
+            LostAtDown.AddRange(held);
             Owned.Clear();
             ZombiesPlugin.Log.LogInfo("Zombies perks: lost (down)");
             ResetHandSpeeds();
@@ -273,7 +331,35 @@ namespace KennerZombies
         public static void Reset()
         {
             Owned.Clear();
+            LostAtDown.Clear();
             ClearBeverages();
+        }
+
+        /// <summary>The perks lost at the last down (Quick Revive's Phoenix gives them back on the last solo self-revive).</summary>
+        public static readonly List<string> LostAtDown = new List<string>();
+
+        /// <summary>One of the perks lost at the last down back, at random (Quick Revive's Second Chance from the reviver); Quick Revive itself last.</summary>
+        public static void GiveBackOne()
+        {
+            var lost = LostAtDown.Where(x => Find(x) != null && !Has(x)).ToList();
+            if (lost.Count == 0)
+                return;
+            var pick = lost.Where(x => x != "revive").ToList();
+            if (pick.Count == 0)
+                pick = lost;
+            string id = pick[UnityEngine.Random.Range(0, pick.Count)];
+            Give(id);
+            LostAtDown.Remove(id);
+            ZombiesPlugin.Log.LogInfo($"Zombies perk tree: Second Chance (the reviver's): {id} kept");
+        }
+
+        /// <summary>The perks lost at the last down, back (no drink).</summary>
+        public static void GiveBackLost()
+        {
+            foreach (string id in LostAtDown.ToList())
+                if (Find(id) != null && !Has(id))
+                    Give(id);
+            LostAtDown.Clear();
         }
 
         // The hands' reload and draw speeds set again (Speed Cola gained or lost shows at once)
@@ -345,9 +431,10 @@ namespace KennerZombies
             if (Has("speed"))
             {
                 bool wonder = ZombiesAmmo.IsWonderWeapon(Me?.HandsController?.Item);
-                r *= wonder ? WonderSpeedColaReload : SpeedColaReload;
-                d *= wonder ? WonderSpeedColaDraw : SpeedColaDraw;
+                r *= ZombiesPerkTree.SpeedReload(wonder) * ZombiesPerkTree.EmptyReload(Me?.HandsController?.Item);
+                d *= ZombiesPerkTree.SpeedDraw(wonder);
             }
+            d *= ZombiesPerkTree.ThirdGunDraw(Me?.HandsController?.Item);
             reload *= r;
             draw *= d;
             // The others play our hands at the same speeds
@@ -357,7 +444,7 @@ namespace KennerZombies
         // Ours to the others: reload and draw multipliers, and the Ray Gun's shot speed (Double Tap)
         private static void SendSpeeds(float r, float d)
         {
-            float f = Has("dtap") ? DoubleTapRate : 1f;
+            float f = ZombiesPerkTree.FireRate(Me?.HandsController?.Item, DoubleTapRate);
             if (Mathf.Abs(r - _sentReload) > 0.01f || Mathf.Abs(d - _sentDraw) > 0.01f || Mathf.Abs(f - _sentFire) > 0.01f)
             {
                 _sentReload = r;
@@ -461,13 +548,13 @@ namespace KennerZombies
         {
             if (!ZombiesMatch.Active || Me?.MovementContext == null || !ReferenceEquals(Me.MovementContext.PlayerAnimator, __instance))
                 return;
-            draw *= ZombiesStamina.SwapSpeed;
+            draw *= ZombiesStamina.SwapSpeed * ZombiesPerkTree.ThirdGunDraw(Me?.HandsController?.Item);
             reload *= BaseReload * SlowReloaders(Me?.HandsController?.Item);
             if (!Has("speed"))
                 return;
             bool wonder = ZombiesAmmo.IsWonderWeapon(Me?.HandsController?.Item);
-            reload *= wonder ? WonderSpeedColaReload : SpeedColaReload;
-            draw *= wonder ? WonderSpeedColaDraw : SpeedColaDraw;
+            reload *= ZombiesPerkTree.SpeedReload(wonder) * ZombiesPerkTree.EmptyReload(Me?.HandsController?.Item);
+            draw *= ZombiesPerkTree.SpeedDraw(wonder);
         }
 
         // Double Tap on the Ray Gun: its held trigger refires as the shot animation ends (Raygun's RaygunAuto), so the
@@ -527,7 +614,8 @@ namespace KennerZombies
         {
             TickTeamHands();
             var hands = me?.HandsController;
-            bool on = ZombiesMatch.Active && Has("dtap") && hands?.Item != null
+            // The Ray Gun is a wonder weapon: only with Double Tap's All Guns Blazing (ZombiesPerkTree.FireRate)
+            bool on = ZombiesMatch.Active && hands?.Item != null && ZombiesPerkTree.FireRate(hands.Item, DoubleTapRate) > 1f
                       && hands.Item.TemplateId.ToString() == ZombiesAmmo.RaygunId && hands.ControllerGameObject != null;
             Animator a = !on ? null
                 : _fastHands != null && _fastHands.transform.IsChildOf(hands.ControllerGameObject.transform) ? _fastHands
@@ -557,12 +645,21 @@ namespace KennerZombies
             // The MP40: way slower in zombies, hitting much harder to make up for it (ZombiesHealth; user, 2026-11-17)
             if (__instance.TemplateId.ToString() == ZombiesHealth.Mp40Id)
                 __result = Mathf.Max(1, Mathf.RoundToInt(__result * Mp40ZombiesRate));
-            if (Has("dtap"))
-                __result = Mathf.RoundToInt(__result * DoubleTapRateFor(__instance.TemplateId.ToString()));
+            // The PPSh-41: slower in zombies, Pack-a-Punched quicker again but not its full 1,000 a minute (user, 2026-11-28:
+            // "slow base firerate of the ppsh a good bit then pap too so its fast but not crazy"); PaP's own x1.12 on top
+            if (__instance.TemplateId.ToString() == PpshId)
+                __result = Mathf.Max(1, Mathf.RoundToInt(__result * (ZombiesPaP.Infused(__instance) ? PpshPapRate : PpshZombiesRate)));
+            float dtap = ZombiesPerkTree.FireRate(__instance, DoubleTapRateFor(__instance.TemplateId.ToString()));
+            if (dtap != 1f)
+                __result = Mathf.RoundToInt(__result * dtap);
         }
 
         // The MP40's fire rate in zombies, of its own 517 a minute (about 310)
         private const float Mp40ZombiesRate = 0.6f;
+
+        // The PPSh-41 in zombies: about 650 a minute, Pack-a-Punched about 900 (0.8 x PaP's 1.12)
+        private const string PpshId = "5ea03f7400685063ec28bfa8";
+        private const float PpshZombiesRate = 0.65f, PpshPapRate = 0.8f;
 
         // Guns Double Tap speeds up less than the rest (template -> fire rate x). The PPSh-41 already fires about
         // 1,000 rounds a minute and was a menace with the full third (user, 2026-11-12)
@@ -582,7 +679,7 @@ namespace KennerZombies
             if (!ZombiesMatch.Active || Me == null || !ReferenceEquals(Me.MovementContext, __instance))
                 return;
             // Everyone a little quicker in zombies (F12 "Player speed x"), Stamin-Up on top
-            __result *= ZombiesStamina.PlayerSpeed * (Has("stamin") ? StaminUpWalk : 1f);
+            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Walk * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor;
         }
 
         // Stamin-Up: sprinting faster too
@@ -590,11 +687,8 @@ namespace KennerZombies
         {
             if (!ZombiesMatch.Active || Me == null || !ReferenceEquals(Me.Physical, __instance))
                 return;
-            __result *= ZombiesStamina.PlayerSpeed * (Has("stamin") ? StaminUpWalk : 1f);
+            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Sprint * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor;
         }
-
-        /// <summary>Double Tap II: your bullet's damage on a zombie doubled (ZombiesRules' damage prefix).</summary>
-        public static float DamageFactor => ZombiesMatch.Active && Has("dtap") ? 2f : 1f;
 
         /// <summary>
         /// Deadshot Daiquiri as the original on PC: 35% less spread (EFT's own and the hipfire's, ZombiesHipfire) and no sway.
@@ -607,7 +701,7 @@ namespace KennerZombies
         public static float HipFactor => ZombiesMatch.Active && Has("deadshot") ? 0.65f : 1f;
 
         /// <summary>Stamin-Up: sprinting drains half as fast (ZombiesStamina).</summary>
-        public static float SprintDrainFactor => ZombiesMatch.Active && Has("stamin") ? 0.5f : 1f;
+        public static float SprintDrainFactor => ZombiesPerkTree.SprintDrain;
     }
 
     /// <summary>A perk machine (not Quick Revive): "Buy Jugger-Nog (2500)", once the power's on; four perks at most.</summary>
@@ -652,6 +746,13 @@ namespace KennerZombies
             if (ZombiesPerks.Drinking || ZombiesPerks.Has(_perk.Id) || ZombiesPerks.Count >= ZombiesPerks.MaxPerks || !ZombiesMatch.Spend(price))
                 return;
             string id = _perk.Id;
+            if (ZombiesMatch.Active)
+            {
+                ZombiesStats.Mine.PerksBought++;
+                // Four at once with this one (Full House)
+                if (ZombiesPerks.Count + 1 >= 4)
+                    ZombiesStats.Mine.FullHouse = 1;
+            }
             ZombiesPerks.StartedDrinking(id);
             ZombiesPlugin.Log.LogInfo($"Zombies perks: bought {_perk.Name} for {price} ({ZombiesPerks.Count + 1} of {ZombiesPerks.MaxPerks})");
             GetComponent<ZombiesMachineAudio>()?.Bought();

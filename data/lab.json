@@ -1,0 +1,1167 @@
+{
+ "version": 1,
+ "trees": [
+  {
+   "id": "pap",
+   "name": "Pack-a-Punch",
+   "machine": "pap",
+   "nodes": [
+    {
+     "id": "pap_bargain",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 750,
+     "icon": "tag",
+     "name": "Bargain Bin",
+     "desc": "Pack-a-Punch costs 4,000 points instead of 5,000."
+    },
+    {
+     "id": "pap_camo",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 1000,
+     "requires": [
+      "pap_bargain"
+     ],
+     "icon": "palette",
+     "name": "Paint Job",
+     "desc": "Pick the camo your Pack-a-Punched guns wear. Your pick also puts its own machine in your matches (in co-op, everyone sees their own)."
+    },
+    {
+     "id": "pap_classic",
+     "kind": "choice",
+     "group": "pap_camo_pick",
+     "x": 2,
+     "y": -1,
+     "cost": 0,
+     "requires": [
+      "pap_camo"
+     ],
+     "icon": "circuit",
+     "name": "Classic Circuits",
+     "desc": "The classic red circuit camo, and the classic Pack-a-Punch machine."
+    },
+    {
+     "id": "pap_origins",
+     "kind": "choice",
+     "group": "pap_camo_pick",
+     "x": 2,
+     "y": 1,
+     "cost": 0,
+     "requires": [
+      "pap_camo"
+     ],
+     "icon": "crystal",
+     "name": "Excavation Site",
+     "desc": "Origins' blue crystal and metal plating, and the Origins machine."
+    },
+    {
+     "id": "pap_mag",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2000,
+     "requires": [
+      "pap_camo"
+     ],
+     "icon": "mag",
+     "name": "Deep Pockets",
+     "desc": "Pack-a-Punched guns carry one more magazine in reserve."
+    },
+    {
+     "id": "pap_ammo",
+     "kind": "buytoggle",
+     "on": true,
+     "x": 4,
+     "y": 0,
+     "cost": 3500,
+     "requires": [
+      "pap_mag"
+     ],
+     "icon": "bullet",
+     "name": "Alternate Ammo",
+     "desc": "Unlocks all five special ammo types, then switches them on or off on this same hexagon. Re-packing a Pack-a-Punched gun (2,500 points) loads one of them at random. The first Pack-a-Punch never gives one. A re-pack never refills the gun."
+    },
+    {
+     "id": "pap_deadwire",
+     "kind": "included",
+     "group": "pap_ammo",
+     "x": 5,
+     "y": -1,
+     "requires": [
+      "pap_ammo"
+     ],
+     "icon": "bolt",
+     "name": "Dead Wire",
+     "desc": "Hits can send a current through the zombie and up to 8 more near it, killing them all."
+    },
+    {
+     "id": "pap_blast",
+     "kind": "included",
+     "group": "pap_ammo",
+     "x": 5,
+     "y": 0,
+     "requires": [
+      "pap_ammo"
+     ],
+     "icon": "flame",
+     "name": "Blast Furnace",
+     "desc": "Hits can set the zombie and those near it ablaze. The one you hit dies at once, the others burn to death."
+    },
+    {
+     "id": "pap_turned",
+     "kind": "included",
+     "group": "pap_ammo",
+     "x": 5,
+     "y": 1,
+     "requires": [
+      "pap_ammo"
+     ],
+     "icon": "skull",
+     "name": "Turned",
+     "desc": "A zombie you hit can turn and fight for you for a while. One at a time, and nobody can hurt it."
+    },
+    {
+     "id": "pap_thunderwall",
+     "kind": "included",
+     "group": "pap_ammo",
+     "x": 4,
+     "y": -1,
+     "requires": [
+      "pap_ammo"
+     ],
+     "icon": "wing",
+     "name": "Thunder Wall",
+     "desc": "Hits can set off a short-range blast that kills the zombies close by and throws them into the air."
+    },
+    {
+     "id": "pap_fireworks",
+     "kind": "included",
+     "group": "pap_ammo",
+     "x": 3,
+     "y": -1,
+     "requires": [
+      "pap_ammo"
+     ],
+     "icon": "burst",
+     "name": "Fireworks",
+     "desc": "Hits can burst the zombies close by, then a copy of your gun spins in the air and shoots more it can see."
+    }
+   ]
+  },
+  {
+   "id": "utility",
+   "name": "Lethal Grenade",
+   "machine": "",
+   "nodes": [
+    {
+     "id": "util_frag",
+     "kind": "pick",
+     "group": "util_lethal",
+     "x": 0,
+     "y": -1,
+     "cost": 0,
+     "icon": "burst",
+     "name": "Frag Out",
+     "desc": "The classic M67 frag grenade. Yours from the start."
+    },
+    {
+     "id": "util_semtex",
+     "kind": "pick",
+     "group": "util_lethal",
+     "x": 0,
+     "y": 0,
+     "cost": 2000,
+     "icon": "semtex",
+     "name": "Sticky Fingers",
+     "desc": "Semtex instead of M67s: it sticks to whatever it hits, zombies too, and goes off a moment later."
+    },
+    {
+     "id": "util_flash",
+     "kind": "pick",
+     "group": "util_lethal",
+     "x": 0,
+     "y": 1,
+     "cost": 2000,
+     "icon": "flash",
+     "name": "Lights Out",
+     "desc": "Flashbangs instead of M67s: no blast, but every zombie caught in the flash is stunned on the spot for a few seconds. You and your team aren't blinded."
+    },
+    {
+     "id": "util_more",
+     "kind": "wip",
+     "x": 1.5,
+     "y": 0,
+     "cost": 0,
+     "icon": "plus",
+     "name": "More on the Way",
+     "desc": "Dr. K has more gadgets on his workbench. Coming soon."
+    }
+   ]
+  },
+  {
+   "id": "jugg",
+   "name": "Jugger-Nog",
+   "machine": "jugg",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "jugg_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "clock",
+     "name": "Thick Skin",
+     "desc": "Your health starts coming back a second sooner after a hit."
+    },
+    {
+     "id": "jugg_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "heart",
+     "name": "Iron Gut",
+     "desc": "Your health comes back 25% faster.",
+     "requires": [
+      "jugg_t1"
+     ]
+    },
+    {
+     "id": "jugg_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "shield",
+     "name": "Shrug It Off",
+     "desc": "The first slap you take each round does nothing.",
+     "requires": [
+      "jugg_t2"
+     ]
+    },
+    {
+     "id": "jugg_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "plus",
+     "name": "Built Like a Tank",
+     "desc": "50 more health on top of Jugger-Nog's 100.",
+     "level": 10,
+     "requires": [
+      "jugg_t3"
+     ]
+    },
+    {
+     "id": "jugg_capa",
+     "kind": "choice",
+     "group": "jugg_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "jugg_t4"
+     ],
+     "icon": "burst",
+     "name": "Stone Wall",
+     "desc": "Once a round, a hit that would down you knocks back every zombie round you instead.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "jugg_capb",
+     "kind": "choice",
+     "group": "jugg_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "jugg_t4"
+     ],
+     "icon": "drop",
+     "name": "Second Wind",
+     "desc": "Every kill gives you 15 health back.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "speed",
+   "name": "Speed Cola",
+   "machine": "speed",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "speed_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "clock",
+     "name": "Quick Hands",
+     "desc": "Reloads another 10% faster."
+    },
+    {
+     "id": "speed_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "swap",
+     "name": "Fast Swap",
+     "desc": "Swap guns 25% faster.",
+     "requires": [
+      "speed_t1"
+     ]
+    },
+    {
+     "id": "speed_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "hammer",
+     "name": "Handyman",
+     "desc": "Rebuild boards and use the box faster.",
+     "requires": [
+      "speed_t2"
+     ]
+    },
+    {
+     "id": "speed_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "cross",
+     "name": "Rapid Response",
+     "desc": "Revive teammates 25% faster.",
+     "level": 10,
+     "requires": [
+      "speed_t3"
+     ]
+    },
+    {
+     "id": "speed_capa",
+     "kind": "choice",
+     "group": "speed_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "speed_t4"
+     ],
+     "icon": "mag",
+     "name": "Speed Loader",
+     "desc": "Reloads from an empty mag are 30% faster.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "speed_capb",
+     "kind": "choice",
+     "group": "speed_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "speed_t4"
+     ],
+     "icon": "swap",
+     "name": "Hot Swap",
+     "desc": "A gun you swap away from reloads itself after a few seconds.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "dtap",
+   "name": "Double Tap Root Beer",
+   "machine": "dtap",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "dtap_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "bullet",
+     "name": "Itchy Trigger",
+     "desc": "+5% fire rate on top."
+    },
+    {
+     "id": "dtap_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "arrow",
+     "name": "Punch Through",
+     "desc": "Bullets go through one zombie.",
+     "requires": [
+      "dtap_t1"
+     ]
+    },
+    {
+     "id": "dtap_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "burst",
+     "name": "Heavy Rounds",
+     "desc": "+10% damage.",
+     "requires": [
+      "dtap_t2"
+     ]
+    },
+    {
+     "id": "dtap_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "star",
+     "name": "All Guns Blazing",
+     "desc": "The fire rate bonus works on wonder weapons too.",
+     "level": 10,
+     "requires": [
+      "dtap_t3"
+     ]
+    },
+    {
+     "id": "dtap_capa",
+     "kind": "choice",
+     "group": "dtap_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "dtap_t4"
+     ],
+     "icon": "bullet",
+     "name": "Double Tap 2.0",
+     "desc": "Every bullet counts twice, as in the original.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "dtap_capb",
+     "kind": "choice",
+     "group": "dtap_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "dtap_t4"
+     ],
+     "icon": "skull",
+     "name": "Chain Shot",
+     "desc": "Headshot kills hurt the zombie behind.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "stamin",
+   "name": "Stamin-Up",
+   "machine": "stamin",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "stamin_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "wing",
+     "name": "Light Feet",
+     "desc": "Sprint 5% faster."
+    },
+    {
+     "id": "stamin_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "drop",
+     "name": "Second Lungs",
+     "desc": "Stamina comes back faster.",
+     "requires": [
+      "stamin_t1"
+     ]
+    },
+    {
+     "id": "stamin_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "crosshair",
+     "name": "Slide Step",
+     "desc": "Aim faster out of a sprint.",
+     "requires": [
+      "stamin_t2"
+     ]
+    },
+    {
+     "id": "stamin_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "shield",
+     "name": "Fight or Flight",
+     "desc": "Getting slapped gives you a 2-second burst of speed and a full stamina bar (10 seconds between).",
+     "level": 10,
+     "requires": [
+      "stamin_t3"
+     ]
+    },
+    {
+     "id": "stamin_capa",
+     "kind": "choice",
+     "group": "stamin_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "stamin_t4"
+     ],
+     "icon": "wing",
+     "name": "Marathon",
+     "desc": "Sprint as long as you like.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "stamin_capb",
+     "kind": "choice",
+     "group": "stamin_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "stamin_t4"
+     ],
+     "icon": "bolt",
+     "name": "Speed Demon",
+     "desc": "Sprint another 12% faster. Walking speed stays as it is.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "revive",
+   "name": "Quick Revive",
+   "machine": "revive",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "revive_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "clock",
+     "name": "Steady Hands",
+     "desc": "Revive teammates 15% faster. Solo: your self-revive gets you up 15% sooner."
+    },
+    {
+     "id": "revive_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "heart",
+     "name": "Patch Up",
+     "desc": "After any revive (a teammate's or your own), your health starts coming back sooner.",
+     "requires": [
+      "revive_t1"
+     ]
+    },
+    {
+     "id": "revive_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "plus",
+     "name": "Second Chance",
+     "desc": "Solo: one more self-revive. Co-op: teammates you revive keep one of their perks.",
+     "requires": [
+      "revive_t2"
+     ]
+    },
+    {
+     "id": "revive_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "cross",
+     "name": "Field Medic",
+     "desc": "Anyone getting up from a revive (you too, solo) gets up at full health and can't be slapped for 3 seconds.",
+     "level": 10,
+     "requires": [
+      "revive_t3"
+     ]
+    },
+    {
+     "id": "revive_capa",
+     "kind": "choice",
+     "group": "revive_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "revive_t4"
+     ],
+     "icon": "wing",
+     "name": "Rally",
+     "desc": "Getting up from a revive gives a burst of speed: to you, and to the teammate who helped.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "revive_capb",
+     "kind": "choice",
+     "group": "revive_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "revive_t4"
+     ],
+     "icon": "flame",
+     "name": "Phoenix",
+     "desc": "Once a match you get back up on your own, in co-op too. Solo: your last self-revive keeps your perks.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "deadshot",
+   "name": "Deadshot Daiquiri",
+   "machine": "deadshot",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "deadshot_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "crosshair",
+     "name": "Steady Aim",
+     "desc": "Less weapon sway."
+    },
+    {
+     "id": "deadshot_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "tag",
+     "name": "Bullseye",
+     "desc": "+10 points per headshot kill.",
+     "requires": [
+      "deadshot_t1"
+     ]
+    },
+    {
+     "id": "deadshot_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "skull",
+     "name": "Precision",
+     "desc": "+15% headshot damage.",
+     "requires": [
+      "deadshot_t2"
+     ]
+    },
+    {
+     "id": "deadshot_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "arrow",
+     "name": "Snap Aim",
+     "desc": "Aim down sights faster.",
+     "level": 10,
+     "requires": [
+      "deadshot_t3"
+     ]
+    },
+    {
+     "id": "deadshot_capa",
+     "kind": "choice",
+     "group": "deadshot_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "deadshot_t4"
+     ],
+     "icon": "burst",
+     "name": "Executioner",
+     "desc": "Headshot kills burst, hurting the zombies round them.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "deadshot_capb",
+     "kind": "choice",
+     "group": "deadshot_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "deadshot_t4"
+     ],
+     "icon": "bullet",
+     "name": "Lucky Shot",
+     "desc": "Headshots can put a round back in the mag.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "mule",
+   "name": "Mule Kick",
+   "machine": "mule",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "mule_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "mag",
+     "name": "Packrat",
+     "desc": "Your third gun carries one more magazine in reserve."
+    },
+    {
+     "id": "mule_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "swap",
+     "name": "Quick Draw",
+     "desc": "Swapping to and from your third gun is faster.",
+     "requires": [
+      "mule_t1"
+     ]
+    },
+    {
+     "id": "mule_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "shield",
+     "name": "Keep It",
+     "desc": "Keep your third gun when you go down.",
+     "requires": [
+      "mule_t2"
+     ]
+    },
+    {
+     "id": "mule_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "plus",
+     "name": "Spare Mag",
+     "desc": "Every gun carries one more magazine in reserve.",
+     "level": 10,
+     "requires": [
+      "mule_t3"
+     ]
+    },
+    {
+     "id": "mule_capa",
+     "kind": "choice",
+     "group": "mule_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "mule_t4"
+     ],
+     "icon": "drop",
+     "name": "Never Empty",
+     "desc": "Your third gun slowly refills its reserve.",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "mule_capb",
+     "kind": "choice",
+     "group": "mule_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "mule_t4"
+     ],
+     "icon": "star",
+     "name": "Lucky Pull",
+     "desc": "Guns from the box come with a full extra reserve.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "widow",
+   "name": "Widow's Wine",
+   "machine": "widow",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "widow_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "clock",
+     "name": "Sticky Situation",
+     "desc": "Webs hold zombies 2 seconds longer."
+    },
+    {
+     "id": "widow_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "web",
+     "name": "Big Web",
+     "desc": "Webs reach 25% further.",
+     "requires": [
+      "widow_t1"
+     ]
+    },
+    {
+     "id": "widow_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "plus",
+     "name": "Spare Silk",
+     "desc": "Start each round with up to 3 Widow's grenades.",
+     "requires": [
+      "widow_t2"
+     ]
+    },
+    {
+     "id": "widow_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "skull",
+     "name": "Venom",
+     "desc": "Webbed zombies take 15% more damage.",
+     "level": 10,
+     "requires": [
+      "widow_t3"
+     ]
+    },
+    {
+     "id": "widow_capa",
+     "kind": "choice",
+     "group": "widow_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "widow_t4"
+     ],
+     "icon": "web",
+     "name": "Black Widow",
+     "desc": "Every slap webs the zombies round you, grenade or not (a short wait between).",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "widow_capb",
+     "kind": "choice",
+     "group": "widow_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "widow_t4"
+     ],
+     "icon": "heart",
+     "name": "Kiss of Death",
+     "desc": "Widow's Kisses drop twice as often.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  },
+  {
+   "id": "phd",
+   "name": "PHD Flopper",
+   "machine": "phd",
+   "perk": true,
+   "nodes": [
+    {
+     "id": "phd_t1",
+     "kind": "buy",
+     "x": 0,
+     "y": 0,
+     "cost": 300,
+     "icon": "drop",
+     "name": "Shock Absorber",
+     "desc": "Landing from any fall over 1.5 m sets off a blast round you."
+    },
+    {
+     "id": "phd_t2",
+     "kind": "buy",
+     "x": 1,
+     "y": 0,
+     "cost": 700,
+     "icon": "shield",
+     "name": "Hardened",
+     "desc": "Every third slap from a zombie sets off a weak blast round you.",
+     "requires": [
+      "phd_t1"
+     ]
+    },
+    {
+     "id": "phd_t3",
+     "kind": "buy",
+     "x": 2,
+     "y": 0,
+     "cost": 1500,
+     "icon": "plus",
+     "name": "Demolitionist",
+     "desc": "Carry one more grenade, and explosive kills give 10 more points.",
+     "requires": [
+      "phd_t2"
+     ]
+    },
+    {
+     "id": "phd_t4",
+     "kind": "buy",
+     "x": 3,
+     "y": 0,
+     "cost": 2500,
+     "icon": "burst",
+     "name": "Splash Zone",
+     "desc": "Your explosions reach 25% wider.",
+     "level": 10,
+     "requires": [
+      "phd_t3"
+     ]
+    },
+    {
+     "id": "phd_capa",
+     "kind": "choice",
+     "group": "phd_cap",
+     "x": 4,
+     "y": -1,
+     "cost": 4000,
+     "requires": [
+      "phd_t4"
+     ],
+     "icon": "burst",
+     "name": "Nuclear Flop",
+     "desc": "Going prone straight from a sprint sets off a big blast round you (10 seconds between).",
+     "capstone": true,
+     "level": 20
+    },
+    {
+     "id": "phd_capb",
+     "kind": "choice",
+     "group": "phd_cap",
+     "x": 4,
+     "y": 1,
+     "cost": 4000,
+     "requires": [
+      "phd_t4"
+     ],
+     "icon": "skull",
+     "name": "Chain Reaction",
+     "desc": "Explosive kills have a 25% chance to blow the zombie up too, and that can chain.",
+     "capstone": true,
+     "level": 20
+    }
+   ]
+  }
+ ],
+ "shop": [
+  {
+   "id": "xp_notes",
+   "kind": "xp",
+   "amount": 5000,
+   "cost": 250,
+   "limit": 3,
+   "period": 60,
+   "icon": "book",
+   "name": "Field Notes",
+   "desc": "5,000 experience for your PMC, straight onto your profile."
+  },
+  {
+   "id": "xp_thesis",
+   "kind": "xp",
+   "amount": 25000,
+   "cost": 1200,
+   "limit": 1,
+   "period": 180,
+   "icon": "star",
+   "name": "Dr. K's Thesis",
+   "desc": "25,000 experience for your PMC, straight onto your profile."
+  },
+  {
+   "id": "rub_grant",
+   "kind": "roubles",
+   "amount": 50000,
+   "cost": 300,
+   "limit": 3,
+   "period": 60,
+   "icon": "coin",
+   "name": "Research Grant",
+   "desc": "50,000 roubles for your PMC, sent to you by mail."
+  },
+  {
+   "id": "bottle_jugg",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b01",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "jugg",
+   "name": "Jugger-Nog",
+   "desc": "A bottle of Jugger-Nog for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_speed",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b02",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "speed",
+   "name": "Speed Cola",
+   "desc": "A bottle of Speed Cola for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_dtap",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b03",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "dtap",
+   "name": "Double Tap Root Beer",
+   "desc": "A bottle of Double Tap Root Beer for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_deadshot",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b04",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "deadshot",
+   "name": "Deadshot Daiquiri",
+   "desc": "A bottle of Deadshot Daiquiri for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_stamin",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b05",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "stamin",
+   "name": "Stamin-Up",
+   "desc": "A bottle of Stamin-Up for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_revive",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b06",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "revive",
+   "name": "Quick Revive",
+   "desc": "A bottle of Quick Revive for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_mule",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b07",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "mule",
+   "name": "Mule Kick",
+   "desc": "A bottle of Mule Kick for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_widow",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b08",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "widow",
+   "name": "Widow's Wine",
+   "desc": "A bottle of Widow's Wine for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  },
+  {
+   "id": "bottle_phd",
+   "kind": "item",
+   "tpl": "6a7f9e4b0c0a115000000b09",
+   "amount": 1,
+   "cost": 450,
+   "limit": 0,
+   "period": 0,
+   "icon": "bottle",
+   "perk": "phd",
+   "name": "PHD Flopper",
+   "desc": "A bottle of PHD Flopper for your PMC, sent by mail. Take it into a normal raid and drink it there: it lasts that raid."
+  }
+ ]
+}

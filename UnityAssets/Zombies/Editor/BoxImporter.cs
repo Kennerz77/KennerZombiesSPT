@@ -562,6 +562,8 @@ public static class BoxImporter
     private static readonly (string prefab, string model)[] Looks =
     {
         ("zm_door_metal_rusted", "p7_zm_der_door_metal_rusted_left"),
+        // The original's Widow's Wine grenade (its Semtex), shown on a thrown Widow's grenade (user, 2026-11-26)
+        ("zm_semtex", "wpn_t7_grenade_zmb_semtex_world"),
         ("zm_door_wood_church", "p7_zm_ori_church_door_wood"),
         ("zm_door_cellar", "p7_zm_ori_cellar_door_01"),
         ("zm_debris_concrete_rubble", "p7_debris_concrete_rubble_pile_01"),

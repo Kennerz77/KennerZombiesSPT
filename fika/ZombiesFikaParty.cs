@@ -27,7 +27,7 @@ namespace KennerZombiesFika
         public static void Start()
         {
             ZombiesNet.FikaHostNow = HostNow;
-            ZombiesNet.FikaJoin = (hostId, map) => _ = Join(hostId, map);
+            ZombiesNet.FikaJoin = (hostId, map, reconnect) => _ = Join(hostId, map, reconnect);
         }
 
         // Fika's START (the host's own button, inside its raid panel on the accept screen)
@@ -60,16 +60,22 @@ namespace KennerZombiesFika
             }
         }
 
-        private static async Task Join(string hostId, string map)
+        /// <param name="reconnect">
+        /// Back into a raid already under way (REJOIN): Fika's host takes a started raid's joiners only as reconnects, and
+        /// only while it still has their character (Fika's own raid list joins that way when you're listed in the raid).
+        /// </param>
+        private static async Task Join(string hostId, string map, bool reconnect)
         {
             if (_joining)
                 return;
             _joining = true;
+            string failed = "it stopped";
             try
             {
                 if (!TarkovApplication.Exist(out TarkovApplication app) || app.Session == null)
                 {
                     Log.LogError("Zombies party: no game session to join with");
+                    failed = "no game session";
                     return;
                 }
                 IEftSession session = app.Session;
@@ -77,6 +83,7 @@ namespace KennerZombiesFika
                 if (location == null)
                 {
                     Log.LogError($"Zombies party: map {map} not found");
+                    failed = $"map {map} not found";
                     return;
                 }
                 Type backend = AccessTools.TypeByName("Fika.Core.Main.Utils.FikaBackendUtils");
@@ -86,13 +93,15 @@ namespace KennerZombiesFika
                 if (backend == null || join == null)
                 {
                     Log.LogError("Zombies party: Fika's join isn't where it was (Fika updated?)");
+                    failed = "Fika's join not found";
                     return;
                 }
-                Log.LogInfo($"Zombies party: joining {hostId}'s raid on {map}");
-                bool ok = await (Task<bool>)join.Invoke(null, new object[] { session.Profile.Id, hostId, null, false });
+                Log.LogInfo($"Zombies party: joining {hostId}'s raid on {map}{(reconnect ? " (reconnect)" : "")}");
+                bool ok = await (Task<bool>)join.Invoke(null, new object[] { session.Profile.Id, hostId, null, reconnect });
                 if (!ok)
                 {
                     Log.LogWarning("Zombies party: Fika couldn't join the raid");
+                    failed = "Fika couldn't join the raid";
                     return;
                 }
                 var raidSettings = new RaidSettings
@@ -116,14 +125,19 @@ namespace KennerZombiesFika
                 if (menu?.MatchmakerPlayersController != null)
                     menu.MatchmakerPlayersController.MatchingStartTime = DateTimeExtensions.Now;
                 await app.LocalGameMatching(raidSettings.TimeAndWeatherSettings);
+                failed = null;
             }
             catch (Exception e)
             {
                 Log.LogError($"Zombies party: joining failed: {e}");
+                failed = e.GetBaseException().Message;
             }
             finally
             {
                 _joining = false;
+                // The party stops waiting on a join that won't come (it held REJOIN and the party's way back for 90 s)
+                if (failed != null)
+                    ZombiesNet.FikaJoinFailed(failed);
             }
         }
 

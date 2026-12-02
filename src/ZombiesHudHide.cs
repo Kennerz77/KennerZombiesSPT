@@ -1,4 +1,4 @@
-using Comfort.Common;
+﻿using Comfort.Common;
 using EFT.UI;
 using UnityEngine;
 
@@ -47,6 +47,7 @@ namespace KennerZombies
                 _watermark.SetActive(true);
             _screen = null;
             ZombiesHud.RestoreEftActions();
+            ZombiesStance.Restore();
         }
 
         private static void Hide(Component c)

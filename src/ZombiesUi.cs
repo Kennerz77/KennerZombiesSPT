@@ -446,6 +446,8 @@ namespace KennerZombies
             t.overflowMode = TextOverflowModes.Ellipsis;
             t.raycastTarget = false;
             t.richText = true;
+            // Too long for its place: it scrolls to show the rest, then ticks back (user, 2026-12-02)
+            rt.gameObject.AddComponent<ZMarquee>();
             return t;
         }
 
@@ -615,11 +617,179 @@ namespace KennerZombies
     /// A zombies menu button: glass face, EFT's font in capitals; hovered, a red light sweeps in from the left with an
     /// accent bar and a tick of sound; pressed, it dips. Off (greyed): dim, and a click gives the denied sound.
     /// </summary>
+    /// <summary>
+    /// A one-line text that doesn't fit (user, 2026-12-02: "text for the brackets moves left then ticks back to show the extra
+    /// text"): it holds at its start, slides left until its end shows, holds, then ticks back, over and over. Its letters
+    /// past either edge are faded out (by their own vertex colours, so no mask is needed). Only texts left to cut off with
+    /// "..." and not wrapping; idle while the text fits (measured again when its text or width changes).
+    /// </summary>
+    [DisallowMultipleComponent]
+    internal sealed class ZMarquee : MonoBehaviour
+    {
+        private const float Hold = 1.4f, Speed = 45f, Back = 0.3f, Fade = 10f;
+        private TextMeshProUGUI _t;
+        private string _text;
+        private float _width = -1f, _over, _since;
+        private bool _ours;
+
+        private void Awake() => _t = GetComponent<TextMeshProUGUI>();
+
+        private void OnDisable()
+        {
+            _width = -1f;
+            Settle();
+        }
+
+        // Back to "..." (it fits again, or isn't shown)
+        private void Settle()
+        {
+            if (_ours && _t != null)
+                _t.overflowMode = TextOverflowModes.Ellipsis;
+            _ours = false;
+            _over = 0f;
+        }
+
+        private void LateUpdate()
+        {
+            if (_t == null)
+                return;
+            float width = _t.rectTransform.rect.width;
+            if (!string.Equals(_t.text, _text, StringComparison.Ordinal) || Mathf.Abs(width - _width) > 0.5f)
+            {
+                _text = _t.text;
+                _width = width;
+                Settle();
+                if (_t.enableWordWrapping || _t.overflowMode != TextOverflowModes.Ellipsis || width < 4f)
+                    return;
+                float wants = _t.GetPreferredValues(_text, float.PositiveInfinity, float.PositiveInfinity).x;
+                if (wants <= width + 1f)
+                    return;
+                _over = wants - width;
+                _ours = true;
+                _t.overflowMode = TextOverflowModes.Overflow;
+                _since = Time.unscaledTime;
+            }
+            if (!_ours)
+                return;
+            // Where it is in its cycle: hold, slide, hold, tick back
+            float slide = _over / Speed, cycle = Hold + slide + Hold + Back;
+            float c = (Time.unscaledTime - _since) % cycle;
+            float offset = c < Hold ? 0f : c < Hold + slide ? (c - Hold) * Speed : c < Hold + slide + Hold ? _over
+                : _over * (1f - Mathf.SmoothStep(0f, 1f, (c - Hold - slide - Hold) / Back));
+            Shift(offset);
+        }
+
+        private void Shift(float offset)
+        {
+            _t.ForceMeshUpdate();
+            TMP_TextInfo info = _t.textInfo;
+            if (info == null || info.characterCount == 0)
+                return;
+            Rect r = _t.rectTransform.rect;
+            float first = float.MaxValue;
+            for (int i = 0; i < info.characterCount; i++)
+                if (info.characterInfo[i].isVisible)
+                    first = Mathf.Min(first, info.characterInfo[i].bottomLeft.x);
+            if (first == float.MaxValue)
+                return;
+            // Its start on the left edge (a centred text spills both ways), then slid left
+            float shift = r.xMin - first - offset;
+            for (int i = 0; i < info.characterCount; i++)
+            {
+                TMP_CharacterInfo ch = info.characterInfo[i];
+                if (!ch.isVisible)
+                    continue;
+                float left = ch.bottomLeft.x + shift, right = ch.topRight.x + shift;
+                // Faded out past either edge (half in: half faded)
+                float k = Mathf.Clamp01(Mathf.Min((right - r.xMin) / Fade, (r.xMax - left) / Fade));
+                TMP_MeshInfo mesh = info.meshInfo[ch.materialReferenceIndex];
+                for (int v = 0; v < 4; v++)
+                {
+                    mesh.vertices[ch.vertexIndex + v].x += shift;
+                    Color32 col = mesh.colors32[ch.vertexIndex + v];
+                    col.a = (byte)(col.a * k);
+                    mesh.colors32[ch.vertexIndex + v] = col;
+                }
+            }
+            _t.UpdateVertexData(TMP_VertexDataUpdateFlags.Vertices | TMP_VertexDataUpdateFlags.Colors32);
+        }
+    }
+
+    /// <summary>
+    /// A menu text in the moving rainbow (a player at prestige V level 1000: ZombiesLevel.IsMax). Each letter's own vertex
+    /// colour, its alpha kept; only the first <see cref="Count"/> letters (a name before its "(YOU)" / host tags), or all.
+    /// Runs after ZMarquee (which rebuilds the mesh and fades the edges), so both can be on one text.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [DefaultExecutionOrder(1000)]
+    internal sealed class ZRainbow : MonoBehaviour
+    {
+        public int Count = -1;
+        private TextMeshProUGUI _t;
+
+        private void Awake() => _t = GetComponent<TextMeshProUGUI>();
+
+        /// <summary>How many letters come before the text's first rich-text tag (a name with a host tag after it).</summary>
+        public static int UpToTag(string text)
+        {
+            int at = text?.IndexOf('<') ?? -1;
+            return at < 0 ? -1 : at;
+        }
+
+        /// <summary>The rainbow on (or off again) for this text.</summary>
+        public static void Set(TextMeshProUGUI t, bool on, int count = -1)
+        {
+            if (t == null)
+                return;
+            ZRainbow r = t.GetComponent<ZRainbow>();
+            if (on)
+            {
+                if (r == null)
+                    r = t.gameObject.AddComponent<ZRainbow>();
+                r.Count = count;
+            }
+            else if (r != null)
+            {
+                Destroy(r);
+                t.SetAllDirty(); // its own colours back
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (_t == null || !_t.isActiveAndEnabled)
+                return;
+            // A text changed this frame is rebuilt after LateUpdate: built now, so the colours aren't lost for a frame
+            if (_t.havePropertiesChanged)
+                _t.ForceMeshUpdate();
+            TMP_TextInfo info = _t.textInfo;
+            if (info == null || info.characterCount == 0)
+                return;
+            int n = 0;
+            for (int i = 0; i < info.characterCount && (Count < 0 || i < Count); i++)
+            {
+                TMP_CharacterInfo ch = info.characterInfo[i];
+                if (!ch.isVisible)
+                    continue;
+                Color c = ZombiesLevel.Rainbow(n++);
+                TMP_MeshInfo mesh = info.meshInfo[ch.materialReferenceIndex];
+                for (int v = 0; v < 4; v++)
+                {
+                    byte a = mesh.colors32[ch.vertexIndex + v].a;
+                    mesh.colors32[ch.vertexIndex + v] = new Color32((byte)(c.r * 255f), (byte)(c.g * 255f), (byte)(c.b * 255f), a);
+                }
+            }
+            _t.UpdateVertexData(TMP_VertexDataUpdateFlags.Colors32);
+        }
+    }
+
     internal class ZButton : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerDownHandler, IPointerUpHandler, IPointerClickHandler
     {
         public Action Clicked;
         /// <summary>The pointer came onto it (the map list shows that map's card).</summary>
         public Action Hovered;
+        /// <summary>The pointer went off it again.</summary>
+        public Action Left;
         public string ClickSound = "select";
         public bool Interactable = true;
         /// <summary>Lit as if hovered (the selected map in a list, a toggled choice).</summary>
@@ -676,6 +846,14 @@ namespace KennerZombies
         {
             _over = false;
             _down = false;
+            try
+            {
+                Left?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                ZombiesPlugin.Log.LogError($"Zombies menus: button leave '{Label?.text}': {ex}");
+            }
         }
 
         public void OnPointerDown(PointerEventData e) => _down = e.button == PointerEventData.InputButton.Left;

@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using BepInEx.Configuration;
 using System.Collections.Generic;
 using System.Linq;
@@ -142,6 +142,9 @@ namespace KennerZombies
         }
 
         private static readonly List<Live> Monkeys = new List<Live>();
+
+        /// <summary>A Monkey Bomb is down and playing (Monkey Business counts the kills meanwhile).</summary>
+        public static bool Out => Monkeys.Any(m => m != null && m.Landed);
         private static PhysicMaterial _bouncy;
 
         public static bool Is(Item item) => item != null && item.TemplateId.ToString() == Template;
@@ -270,14 +273,20 @@ namespace KennerZombies
         private static void Grip(Grenade g)
         {
             if (_grippy == null)
-                _grippy = new PhysicMaterial("zm_grenade_grip") { bounciness = 0.02f, bounceCombine = PhysicMaterialCombine.Minimum,
-                    dynamicFriction = 1.2f, staticFriction = 1.5f, frictionCombine = PhysicMaterialCombine.Maximum };
+                _grippy = new PhysicMaterial("zm_grenade_grip");
+            // From ZombiesThrowTuning, set on every throw (the cheat menu changes them live). Too grippy before (user,
+            // 2026-11-26: friction 1.2 / 1.5 taking the higher of it and the floor's, bounce 0.02, spin damping 4)
+            _grippy.bounciness = ZombiesThrowTuning.Get(ZombiesThrowTuning.NadeBounce, 0.12f);
+            _grippy.bounceCombine = PhysicMaterialCombine.Average;
+            _grippy.dynamicFriction = ZombiesThrowTuning.Get(ZombiesThrowTuning.NadeFriction, 0.5f);
+            _grippy.staticFriction = ZombiesThrowTuning.Get(ZombiesThrowTuning.NadeStaticFriction, 0.65f);
+            _grippy.frictionCombine = PhysicMaterialCombine.Average;
             foreach (Collider c in g.GetComponentsInChildren<Collider>(true))
                 c.sharedMaterial = _grippy;
             Rigidbody body = g.GetComponent<Rigidbody>();
             if (body != null)
             {
-                body.angularDrag = Mathf.Max(body.angularDrag, 4f);
+                body.angularDrag = Mathf.Max(body.angularDrag, ZombiesThrowTuning.Get(ZombiesThrowTuning.NadeSpinDrag, 1.2f));
             }
         }
 
@@ -328,6 +337,7 @@ namespace KennerZombies
             private float _last;
 
             private int _hits;
+            private const int MaxHops = 2;
 
             private void OnCollisionEnter(Collision c)
             {
@@ -336,12 +346,27 @@ namespace KennerZombies
                 // One short hop from the first impact (half its run along the ground taken off), then it stays put
                 // (user, 2026-11-16: it slid and bounced too much; was two hops, then a fifth of its run left)
                 var body = GetComponent<Rigidbody>();
-                if (body != null)
+                if (body != null && !body.isKinematic)
                 {
-                    float keep = ++_hits >= 2 ? 0.05f : 0.5f;
-                    body.velocity = new Vector3(body.velocity.x * keep, _hits >= 2 ? Mathf.Min(0f, body.velocity.y) : body.velocity.y, body.velocity.z * keep);
-                    if (_hits >= 2)
-                        body.drag = Mathf.Max(body.drag, 4f);
+                    // Upright, a couple of hops at most, then it stops where it is: no rolling or sliding about (user,
+                    // 2026-11-28: "needs to stay upright when it bounces it should only bounce up to a couple times
+                    // depending where thrown not roll around"). A soft landing (a short lob) doesn't hop at all; a hard
+                    // one hops, each shorter. A wall knocks it back without counting as a landing
+                    bool floor = c.contactCount > 0 && c.GetContact(0).normal.y > 0.5f;
+                    float hit = c.relativeVelocity.magnitude;
+                    if (floor && (++_hits > MaxHops || hit < 3f))
+                    {
+                        body.velocity = Vector3.zero;
+                        body.angularVelocity = Vector3.zero;
+                        body.isKinematic = true;
+                    }
+                    else
+                    {
+                        float keep = ZombiesThrowTuning.Get(ZombiesThrowTuning.MonkeyHopKeep, 0.65f) * (floor ? 0.8f : 0.5f);
+                        float up = floor ? Mathf.Clamp(hit * 0.22f, 0.8f, 2.4f) / _hits : body.velocity.y;
+                        body.velocity = new Vector3(body.velocity.x * keep, up, body.velocity.z * keep);
+                        body.angularVelocity = Vector3.zero;
+                    }
                 }
                 _last = Time.time;
                 float loud = Mathf.Clamp01(c.relativeVelocity.magnitude / 8f);
@@ -420,23 +445,29 @@ namespace KennerZombies
             Grenade g = live.Grenade;
             // Bouncy: everything it hits throws it back up a little (the original's monkey skitters about)
             if (_bouncy == null)
-                // Less than it was (user, 2026-11-16: "slides and bounces too much"): a small hop, and grippy enough that
-                // a monkey that can't roll doesn't skate along the floor (was bounce 0.28 / grip 0.6 / 0.8)
-                _bouncy = new PhysicMaterial("zm_monkey_bounce") { bounciness = 0.12f, bounceCombine = PhysicMaterialCombine.Average,
-                    dynamicFriction = 1.1f, staticFriction = 1.4f, frictionCombine = PhysicMaterialCombine.Maximum };
+                _bouncy = new PhysicMaterial("zm_monkey_bounce") { bounceCombine = PhysicMaterialCombine.Average, frictionCombine = PhysicMaterialCombine.Average };
+            // Less than it was (user, 2026-11-16: "slides and bounces too much": was bounce 0.28 / grip 0.6 / 0.8; then
+            // 2026-11-26 "still too bouncy" at 0.12): from ZombiesThrowTuning, set on every throw (the cheat menu)
+            float grip = ZombiesThrowTuning.Get(ZombiesThrowTuning.MonkeyFriction, 0.45f);
+            _bouncy.bounciness = ZombiesThrowTuning.Get(ZombiesThrowTuning.MonkeyBounce, 0.2f);
+            _bouncy.dynamicFriction = grip;
+            _bouncy.staticFriction = grip * 1.27f;
             foreach (Collider c in g.GetComponentsInChildren<Collider>(true))
                 c.sharedMaterial = _bouncy;
             // A clatter on every hard bounce (the original's equipment bounces, a take at random)
             if (g.GetComponent<Bounces>() == null)
                 g.gameObject.AddComponent<Bounces>();
-            // Never tumbling: it flies and lands upright (the monkey sits up, it never rolls or spins)
+            // Upright all the way, facing where it flies (user, 2026-11-28: "needs to stay upright when it bounces"; the
+            // end-over-end tumble of 2026-11-27 is gone): no spin, so it can't roll once down
             Rigidbody body = g.GetComponent<Rigidbody>();
             if (body != null)
             {
-                body.freezeRotation = true;
+                Vector3 flat = Vector3.ProjectOnPlane(body.velocity, Vector3.up);
+                if (flat.sqrMagnitude < 0.01f)
+                    flat = Vector3.ProjectOnPlane(g.transform.forward, Vector3.up);
                 body.angularVelocity = Vector3.zero;
-                Vector3 fwd = Vector3.ProjectOnPlane(g.transform.forward, Vector3.up);
-                g.transform.rotation = Quaternion.LookRotation(fwd.sqrMagnitude > 0.01f ? fwd : Vector3.forward, Vector3.up);
+                body.freezeRotation = true;
+                g.transform.rotation = Quaternion.LookRotation(flat.sqrMagnitude > 0.0001f ? flat.normalized : Vector3.forward, Vector3.up);
             }
             // The M67 hidden, the monkey in its place
             foreach (Renderer r in g.GetComponentsInChildren<Renderer>(true))
@@ -496,10 +527,28 @@ namespace KennerZombies
                 rb.angularVelocity = Vector3.zero;
                 rb.isKinematic = true;
             }
-            // Upright on the ground, clapping, a song picked at random (the original has three), cymbal hits on top
+            // Sits itself up (a quick wobble upright, not a snap), then claps, a song picked at random (the original has
+            // three), cymbal hits on top
             if (model != null)
             {
-                g.transform.rotation = Quaternion.Euler(0f, g.transform.eulerAngles.y, 0f);
+                Quaternion from = g.transform.rotation;
+                Vector3 fwdNow = Vector3.ProjectOnPlane(g.transform.forward, Vector3.up);
+                if (fwdNow.sqrMagnitude < 0.01f)
+                    fwdNow = Vector3.ProjectOnPlane(g.transform.up, Vector3.up);
+                Quaternion upright = Quaternion.LookRotation(fwdNow.sqrMagnitude > 0.01f ? fwdNow.normalized : Vector3.forward, Vector3.up);
+                Vector3 rest = g.transform.position;
+                for (float t = 0f; t < 0.35f && g != null; t += Time.deltaTime)
+                {
+                    float f = Mathf.SmoothStep(0f, 1f, t / 0.35f);
+                    // Overshoots a touch and settles (a little rock as it sits up)
+                    float wob = Mathf.Sin(f * Mathf.PI) * 0.06f;
+                    g.transform.rotation = Quaternion.Slerp(from, upright, f) * Quaternion.Euler(wob * 40f, 0f, 0f);
+                    g.transform.position = rest + Vector3.up * wob * 0.5f;
+                    yield return null;
+                }
+                if (g == null)
+                    yield break;
+                g.transform.SetPositionAndRotation(rest, upright);
                 anim?.Play("clap", 0, 0f);
             }
             string song = "zm_monkey_song_" + Random.Range(0, 3);

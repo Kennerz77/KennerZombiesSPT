@@ -29,7 +29,7 @@ namespace KennerZombies
             Item item = null;
             try
             {
-                item = gun.PresetTemplate != null ? BoxGuns.BuildItem(gun) : BoxGuns.BuildItem(gun.Base, out magPart);
+                item = gun.PresetTemplate != null ? BoxGuns.BuildItem(gun) : BoxGuns.BuildItem(ZombiesAttachments.Apply(gun.Id, gun.Base), out magPart);
             }
             catch (System.Exception e)
             {
@@ -47,7 +47,8 @@ namespace KennerZombies
         // stuck (user, 2026-11-09)
         private static bool _giving;
 
-        public static IEnumerator Give(BoxGuns.Gun gun, Player player, bool lastStand = false)
+        /// <param name="rack">Racked as it's pulled (ZombiesCock): a gun bought or won; not the match's starting kit</param>
+        public static IEnumerator Give(BoxGuns.Gun gun, Player player, bool lastStand = false, bool rack = true)
         {
             float waitUntil = Time.time + 20f;
             while (_giving && Time.time < waitUntil)
@@ -55,7 +56,7 @@ namespace KennerZombies
             _giving = true;
             try
             {
-                yield return GiveOne(gun, player, lastStand);
+                yield return GiveOne(gun, player, lastStand, rack);
             }
             finally
             {
@@ -63,7 +64,7 @@ namespace KennerZombies
             }
         }
 
-        private static IEnumerator GiveOne(BoxGuns.Gun gun, Player player, bool lastStand)
+        private static IEnumerator GiveOne(BoxGuns.Gun gun, Player player, bool lastStand, bool rack)
         {
             // The Cymbal Monkey: three into the rig, no gun swapped out
             if (gun?.Id == BoxGuns.MonkeyId)
@@ -81,7 +82,8 @@ namespace KennerZombies
             yield return ZombiesHands.Settle(player, $"the {gun.Name}");
 
             JObject magPart = null;
-            Item item = gun.PresetTemplate != null ? BoxGuns.BuildItem(gun) : BoxGuns.BuildItem(gun.Base, out magPart);
+            // The player's own attachments on it (ZombiesAttachments)
+            Item item = gun.PresetTemplate != null ? BoxGuns.BuildItem(gun) : BoxGuns.BuildItem(ZombiesAttachments.Apply(gun.Id, gun.Base), out magPart);
             if (!(item is Weapon weapon))
             {
                 ZombiesPlugin.Notify($"Couldn't make the {gun.Name}.", true);
@@ -133,7 +135,11 @@ namespace KennerZombies
                         ZombiesItems.Removed(inventory, removed, old);
                     else
                         ZombiesPlugin.Log.LogWarning($"Mystery box: EFT won't remove the {old.LocalizedName()}: {removed.Error}");
-                    yield return new WaitForSecondsRealtime(0.3f);
+                    // On as soon as the slot is empty (it usually is at once), at most 0.3 s: a flat 0.3 s wait was part of
+                    // the empty hands between the old gun and the new one (seen 2026-12-02: ~1.3 s of nothing in hand)
+                    float emptyBy = Time.realtimeSinceStartup + 0.3f;
+                    while (slot.ContainedItem != null && Time.realtimeSinceStartup < emptyBy)
+                        yield return null;
                     // Still there: taken out straight (and gone from the teammates' games too)
                     if (slot.ContainedItem != null)
                     {
@@ -156,21 +162,12 @@ namespace KennerZombies
                 yield break;
             }
 
-            // The original's gun out of the box is cocked as it comes up: the mag goes in with EFT's own reload from empty (its
-            // rack is the only one EFT has), then is topped back to full. Without the rack (F12 off, a wonder weapon):
-            // the full mag straight in and a round chambered.
-            // Revolvers (the RSh-12's cylinder is its mag) never: EFT can't reload a cylinder that way, and the forced
-            // load after left the gun drawn without its cylinder
-            bool rack = mag != null && RackOnDraw && !ZombiesAmmo.IsWonderWeapon(weapon) && !(weapon is Revolver) && !(mag is CylinderMagazine);
-            // Rack only: the mag already in and chambered as it comes up, then EFT's misfire clear racks it
-            bool clear = rack && RackOnly && weapon.Chambers.Length > 0 && !(weapon is Revolver);
-            if (clear)
-                rack = false;
-            // No chamber (open-bolt belt-fed guns: the M60): there's nothing to rack, and the reload from empty left the
-            // gun without its box for ~7 s (the user, 2026-11-08): the box straight in instead
-            if (rack && weapon.Chambers.Length == 0)
-                rack = false;
-            if (mag != null && !rack)
+            // The full mag straight in and a round chambered. A gun bought or won is then handed over with its chamber
+            // empty so EFT's draw racks it as it's pulled (ZombiesCock, F12 "Box guns are cocked as they come out"). A faked
+            // misfire's clear used to rack it once the gun was idle: slow, and it could stall the hands or lose a round
+            // Not the last stand's pistol: only a gun bought or won (user, 2026-12-02: the wall, the box, Pack-a-Punch)
+            bool cock = RackOnDraw && rack && !lastStand && !ZombiesAmmo.IsWonderWeapon(weapon);
+            if (mag != null)
             {
                 weapon.GetMagazineSlot()?.AddWithoutRestrictions(mag);
                 ZombiesReload.Chamber(weapon, mag);
@@ -185,6 +182,9 @@ namespace KennerZombies
             // Mag full again after the chambered round, and the full reserve behind it
             ZombiesAmmo.TopUpMag(weapon);
             ZombiesAmmo.FillGun(weapon);
+            // Mule Kick's Lucky Pull: a full extra reserve on top
+            if (!lastStand && ZombiesPerkTree.LuckyPull && !ZombiesAmmo.IsWonderWeapon(weapon))
+                ZombiesAmmo.TrickleReserve(weapon, 1f, true);
             ZombiesPlugin.Log.LogInfo($"Mystery box: {gun.Name} put in {slot.ID}, loaded: {ZombiesTrace.GunText(weapon)}");
             yield return null;
 
@@ -195,6 +195,9 @@ namespace KennerZombies
             // first, and more tries, further apart (a refused draw leaves the inventory busy on the host a while)
             bool headlessClient = ZombiesNet.HeadlessMatch && !ZombiesNet.IsHost;
             int tries = headlessClient ? 6 : 3;
+            // Its chamber emptied into the mag: EFT's draw racks one in as it's pulled
+            if (cock)
+                ZombiesCock.Ready(player, weapon, true);
             // Drawn as soon as the headless says it has the gun (its ItemHere), at most 3 s
             yield return ZombiesNet.UntilHostHas(weapon, gun.Name);
             for (int attempt = 1; attempt <= tries && !drawnOk; attempt++)
@@ -220,133 +223,19 @@ namespace KennerZombies
                 }
             }
             ZombiesPlugin.Log.LogInfo($"Mystery box: gave {gun.Name} ({(drawnOk ? "in the hands" : $"NOT in the hands after {tries} tries")}): {ZombiesTrace.GunText(weapon)}");
-            if (rack)
-                yield return Rack(player, weapon, mag, gun.Name);
-            else if (clear && drawnOk)
-                yield return RackOnlyClear(player, weapon, gun.Name);
         }
 
         private static readonly EquipmentSlot[] GunSlots = { EquipmentSlot.FirstPrimaryWeapon, EquipmentSlot.SecondPrimaryWeapon };
 
         /// <summary>The gun's logged magazine (or none), filled with its standard round (the weapon's default ammo).</summary>
-        /// <summary>F12 "Box guns are cocked as they come out" (on): EFT's reload from empty plays as a gun arrives.</summary>
+        /// <summary>F12 "Box guns are cocked as they come out" (on): EFT's own rack as a gun is pulled (ZombiesCock).</summary>
         public static bool RackOnDraw => _rack?.Value ?? true;
-        /// <summary>F12 "Cock with the mag already in" (on): the rack alone (EFT's misfire clear), no mag going in.</summary>
-        public static bool RackOnly => _rackOnly?.Value ?? true;
-        private static BepInEx.Configuration.ConfigEntry<bool> _rack, _rackOnly;
+        private static BepInEx.Configuration.ConfigEntry<bool> _rack;
 
         public static void Bind(BepInEx.Configuration.ConfigFile config, string section)
         {
             _rack = config.Bind(section, "Box guns are cocked as they come out", true,
-                "A gun from the box or a wall is cocked as it comes up, then topped back to full. Off: the full mag is already in, no rack.");
-            _rackOnly = config.Bind(section, "Cock with the mag already in", true,
-                "On: the gun comes up with its full mag in and only the rack plays (EFT's misfire clear: the charging handle or slide pulled, a round flips out). Off: EFT's reload from empty (the mag goes in, then the rack).");
-        }
-
-        /// <summary>
-        /// The rack alone, with the mag already in: EFT has no rack of its own outside a reload, but clearing a misfire
-        /// is exactly one (pull the charging handle or slide, the bad round flips out, the next one goes in). The
-        /// chambered round is taken out as a misfired one (as EFT's own misfire takes it at the shot), the player
-        /// knows what it is, and EFT's check-chamber key action runs the clear. Topped back to full after; if EFT
-        /// won't, the state is put back and the gun stays loaded as it was.
-        /// </summary>
-        private static bool Idle(Player.FirearmController f) => f.CurrentOperation is Player.FirearmController.Idling;
-
-        internal static IEnumerator RackOnlyClear(Player player, Weapon weapon, string name)
-        {
-            // Settled in the hands first (the draw ending)
-            float until = Time.time + 3f;
-            while (Time.time < until && !(player.HandsController is Player.FirearmController f0 && f0.Item == weapon && Idle(f0)))
-                yield return null;
-            if (!(player.HandsController is Player.FirearmController fc) || fc.Item != weapon || weapon.Chambers.Length == 0
-                || !(weapon.Chambers[0].ContainedItem is Ammo round) || weapon.GetCurrentMagazine() == null || weapon.GetCurrentMagazine().Count == 0)
-            {
-                ZombiesPlugin.Log.LogInfo($"Mystery box: the {name} isn't ready for the rack, left loaded");
-                yield break;
-            }
-            Weapon.MalfunctionState malf = weapon.MalfState;
-            bool started = false;
-            try
-            {
-                weapon.Chambers[0].RemoveItemWithoutRestrictions();
-                malf.AmmoToFire = round;
-                malf.MalfunctionedAmmo = round;
-                malf.AmmoWillBeLoadedToChamber = null;
-                // Silent: the state-changed event would start EFT's own malfunction handling (not idle any more)
-                malf.ChangeStateSilent(Weapon.EMalfunctionState.Misfire);
-                malf.AddPlayerWhoKnowMalfunction(player.ProfileId);
-                malf.AddPlayerWhoKnowMalfType(player.ProfileId);
-                string op = fc.CurrentOperation?.GetType().Name;
-                started = fc.CheckChamber();
-                if (!started)
-                    ZombiesPlugin.Log.LogInfo($"Mystery box: the {name}'s rack refused in {op} (trigger {fc.IsTriggerPressed})");
-            }
-            catch (System.Exception e)
-            {
-                ZombiesPlugin.Log.LogWarning($"Mystery box: the {name}'s rack couldn't start ({e.Message})");
-            }
-            if (started)
-            {
-                until = Time.time + 5f;
-                while (Time.time < until && malf.State != Weapon.EMalfunctionState.None)
-                    yield return null;
-                // The repair's own end (the misfired round thrown, the next one in): back to idle
-                until = Time.time + 3f;
-                while (Time.time < until && player.HandsController is Player.FirearmController f1 && f1.Item == weapon && !Idle(f1))
-                    yield return null;
-            }
-            if (!started || malf.State != Weapon.EMalfunctionState.None)
-            {
-                ZombiesPlugin.Log.LogWarning($"Mystery box: the {name}'s rack didn't play ({(started ? "still misfired" : "EFT refused")}): put back");
-                malf.ChangeStateSilent(Weapon.EMalfunctionState.None);
-                malf.AmmoToFire = null;
-                malf.MalfunctionedAmmo = null;
-            }
-            if (weapon.Chambers[0].ContainedItem == null && weapon.GetCurrentMagazine() is Magazine m && m.Count > 0)
-                ZombiesReload.Chamber(weapon, m);
-            ZombiesAmmo.TopUpMag(weapon);
-            ZombiesPlugin.Log.LogInfo($"Mystery box: {name} racked (mag in): {ZombiesTrace.GunText(weapon)}");
-        }
-
-        // The mag into the rig, then EFT's own reload (from empty: mag in, the bolt racked); topped back to full after
-        internal static IEnumerator Rack(Player player, Weapon weapon, Magazine mag, string name)
-        {
-            InventoryController inventory = player.InventoryController;
-            ItemAddress place = ZombiesItems.FindGrid(inventory, mag);
-            bool placed = place != null && ZombiesItems.Add(inventory, mag, place, out _);
-            bool done = false;
-            if (placed && player.HandsController is Player.FirearmController firearm && firearm.Item == weapon)
-            {
-                try
-                {
-                    firearm.ReloadMag(mag, null, result =>
-                    {
-                        done = true;
-                        if (result.Failed)
-                            ZombiesPlugin.Log.LogWarning($"Mystery box: the {name}'s rack failed: {result.Error}");
-                    });
-                }
-                catch (System.Exception e)
-                {
-                    ZombiesPlugin.Log.LogWarning($"Mystery box: the {name}'s rack couldn't start ({e.Message})");
-                    done = true;
-                }
-                float until = Time.time + 6f;
-                while (!done && Time.time < until)
-                    yield return null;
-                // Still reloading (a long one): wait for it before touching the mag
-                until = Time.time + 4f;
-                while (Time.time < until && player.HandsController is Player.FirearmController f && f.IsInReloadOperation())
-                    yield return null;
-            }
-            // Never left without its mag (the rig full, EFT refused): straight in, as without the rack
-            if (weapon.GetCurrentMagazine() == null)
-            {
-                ZombiesPlugin.Log.LogInfo($"Mystery box: the {name} loaded without the rack");
-                ZombiesReload.ForceLoad(player, weapon, mag, "box rack missed");
-            }
-            ZombiesAmmo.TopUpMag(weapon);
-            ZombiesPlugin.Log.LogInfo($"Mystery box: {name} racked: {ZombiesTrace.GunText(weapon)}");
+                "A gun from the box, a wall or Pack-a-Punch is racked as it's pulled (the gun's own rack: a pump, a bolt, a charging handle). It's fully loaded either way.");
         }
 
         internal static Magazine MakeMagazine(Weapon weapon, JObject magPart)

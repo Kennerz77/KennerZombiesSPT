@@ -154,6 +154,13 @@ namespace KennerZombies
                 Vector3 v = z.Velocity;
                 v.y = 0f;
                 bool sprinting = v.magnitude > SprintSpeed;
+                // A crawler has its own dragging groans (the original's crawler vox; they shipped but never played)
+                if (ZombiesCrawlers.Is(z))
+                {
+                    NextMoan[id] = now + Roll(4f, 9f) / chatty;
+                    ZombiesSounds.On("zm_zvox_crawl_#", head, 0.8f, 25f);
+                    continue;
+                }
                 NextMoan[id] = now + (sprinting ? Roll(3.5f, 7f) : Roll(5f, 12f)) / chatty;
                 ZombiesSounds.On(sprinting ? "zm_zvox_sprint_#" : "zm_zvox_amb_#", head, sprinting ? 0.85f : 0.75f, 30f);
             }

@@ -159,6 +159,13 @@ namespace KennerZombies
 
         public static bool IsExfilRound(int r) => r >= ZombiesRounds.ExfilRound && (r - ZombiesRounds.ExfilRound) % ExfilEvery == 0;
 
+        /// <summary>
+        /// An exfil room's door (a door marked OpensForExfil: a jail door) stands open now: in an exfil round, from the lever
+        /// being ready until the exfil's done or has failed (user, 2026-11-28: "a jail door blocking access until the 15th and
+        /// every 5th round")
+        /// </summary>
+        public static bool RoomOpen => Present && (Now == Phase.Ready || Now == Phase.Holding || Now == Phase.Open || Now == Phase.Closing || Now == Phase.Done);
+
         public static int NextExfilRound(int r)
         {
             if (r <= ZombiesRounds.ExfilRound)
@@ -286,7 +293,7 @@ namespace KennerZombies
             if (by == Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId)
                 _myVote = true;
             ZombiesPlugin.Log.LogInfo($"Zombies exfil: vote opened by {by}");
-            ZombiesSounds.Head("zm_purchase", 0.8f);
+            // No buy sound for the lever or its vote (user, 2026-11-29): the lever has its own
             CheckVote();
             if (Voting)
                 SendVoteState(by);
@@ -298,7 +305,6 @@ namespace KennerZombies
             if (!Voting || _myVote.HasValue)
                 return;
             _myVote = yes;
-            ZombiesSounds.Head("zm_purchase", 0.8f);
             if (ZombiesNet.IsHost)
                 Cast(Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId, yes);
             else
@@ -386,7 +392,6 @@ namespace KennerZombies
                         // The one who threw the lever (asked here) has already said yes
                         _myVote = _askedVote ? true : (bool?)null;
                         _askedVote = false;
-                        ZombiesSounds.Head("zm_purchase", 0.8f);
                     }
                     break;
                 case 4:
@@ -525,7 +530,7 @@ namespace KennerZombies
             switch (phase)
             {
                 case Phase.Holding:
-                    ZombiesPlugin.Notify("Exfil called: hold the basement!");
+                    ZombiesPlugin.Notify("Exfil called: hold the area!");
                     Music(true);
                     break;
                 case Phase.Open:
@@ -583,6 +588,9 @@ namespace KennerZombies
             }
             if (_music != null)
                 return;
+            // Never over the game over (a host's late word could start it again)
+            if (ZombiesGameOver.Active || ZombiesGameOver.Falling)
+                return;
             // The easter egg song goes first (user, 2026-11-10): the exfil's music comes in once it's over
             if (ZombiesRock.SongPlaying)
             {
@@ -603,6 +611,15 @@ namespace KennerZombies
             ZombiesHeadAudio.Setup(_music, 6);
             ZombiesSounds.Follow(_music, ZombiesSounds.Group.Rounds);
             _music.Play();
+        }
+
+        /// <summary>The game over (or the fall before it) started: the exfil's music fades out (user, 2026-11-29: someone
+        /// went down or died during the exfil and its music and bars played on over the game over).</summary>
+        public static void StopForGameOver()
+        {
+            if (_music != null)
+                ZombiesPlugin.Log.LogInfo("Zombies exfil: game over: the exfil music stops");
+            Music(false);
         }
 
         private static bool _musicWaiting;
@@ -712,6 +729,7 @@ namespace KennerZombies
             _extracted = true;
             _extracting = false;
             Escaped = true;
+            ZombiesVox.Hush();
             ZombiesPlugin.Log.LogInfo("Zombies exfil: you got out");
             ZombiesPlugin.Notify("SUCCESSFULLY EXFILED");
             ZombiesSounds.Head("zm_purchase", 1f);
@@ -748,6 +766,7 @@ namespace KennerZombies
         private static IEnumerator Leave(Player me)
         {
             Escaped = true;
+            ZombiesVox.Hush();
             ZombiesPlugin.Notify("EXFILTRATED");
             ZombiesReport.Keep(ZombiesRounds.Round);
             yield return new WaitForSecondsRealtime(2f);
@@ -798,6 +817,10 @@ namespace KennerZombies
         public static void Draw()
         {
             if (!ZombiesMatch.Active || Event.current.type != EventType.Repaint)
+                return;
+            // Downed or dead mid-exfil: the game over (and its fall) has the screen, no hold bar or exfil banners over it
+            // (user, 2026-11-29)
+            if (ZombiesGameOver.Active || ZombiesGameOver.Falling)
                 return;
             if (_style == null)
                 _style = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
@@ -940,7 +963,7 @@ namespace KennerZombies
             _style.fontSize = Mathf.RoundToInt(30f * s);
             Shadowed(new Rect(x, y + 12f * s, w, 36f * s), "EXFIL VOTE", new Color(0.85f, 0.1f, 0.08f));
             _style.fontSize = Mathf.RoundToInt(22f * s);
-            Shadowed(new Rect(x, y + 52f * s, w, 30f * s), $"Leave through the basement?  {_yes}/{Mathf.Max(1, _needed)} yes  ({Mathf.CeilToInt(VoteLeft)} s)", Color.white);
+            Shadowed(new Rect(x, y + 52f * s, w, 30f * s), $"Leave through the exfil?  {_yes}/{Mathf.Max(1, _needed)} yes  ({Mathf.CeilToInt(VoteLeft)} s)", Color.white);
             string mine = _myVote.HasValue ? (_myVote.Value ? "You voted YES" : "You voted NO")
                 : $"[{ZombiesControls.KeyName(ZombiesControls.Act.VoteYes)}] YES        [{ZombiesControls.KeyName(ZombiesControls.Act.VoteNo)}] NO";
             Shadowed(new Rect(x, y + 96f * s, w, 34f * s), mine, new Color(1f, 0.9f, 0.6f));
@@ -997,7 +1020,7 @@ namespace KennerZombies
             if (ZombiesExfil.Now == ZombiesExfil.Phase.Locked)
                 yield return ($"Exfil (round {ZombiesExfil.NextExfilRound(ZombiesRounds.Round + (ZombiesExfil.IsExfilRound(ZombiesRounds.Round) ? 0 : 1))})", (Action)ZombiesMatch.Deny);
             else
-                yield return ("Call the exfil (hold the basement)", (Action)Throw);
+                yield return ("Call the exfil (hold the area)", (Action)Throw);
         }
 
         private void Throw()

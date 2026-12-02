@@ -28,6 +28,12 @@
   <Target Name="CopyToMods" AfterTargets="Build">
     <MakeDir Directories="$(ModOutputPath)" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModOutputPath)" />
+    <!-- Dr. K's Lab: upgrades and shop (tools/make_lab_data.py) -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\lab.json" DestinationFolder="$(ModOutputPath)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\box_builds.json" DestinationFolder="$(ModOutputPath)" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\gun_attachments.json" DestinationFolder="$(ModOutputPath)" />
+    <!-- Optics per gun, mounts included (tools/make_optic_setups.py) -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\data\gun_optics.json" DestinationFolder="$(ModOutputPath)" />
     <Message Importance="high" Text="Copied $(TargetFileName) -> $(ModOutputPath)" />
   </Target>
 

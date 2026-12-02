@@ -50,6 +50,11 @@ namespace KennerZombies
         public static List<Asset> SceneAssets()
         {
             string location = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance.LocationId : null;
+            // A new match on the same map loads the map's scenes again: the last match's props are gone (destroyed with
+            // its scenes), so look again (2026-11-30: a second One Room match showed its jail door and ceiling lights
+            // as boxes, the first had them)
+            if (location == _scannedFor && SceneTemplates.Values.Any(go => go == null))
+                _scannedFor = null;
             if (location != _scannedFor)
                 ScanScene(location);
             return _sceneAssets;
@@ -62,7 +67,7 @@ namespace KennerZombies
         public static GameObject SceneTemplate(string name)
         {
             SceneAssets();
-            return SceneTemplates.TryGetValue(name, out GameObject go) ? go : null;
+            return SceneTemplates.TryGetValue(name, out GameObject go) && go != null ? go : null;
         }
 
         private static void ScanScene(string location)

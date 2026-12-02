@@ -24,6 +24,8 @@ namespace KennerZombies
         {
             harmony.Patch(AccessTools.Method(typeof(AmmoPack), nameof(AmmoPack.UnlockItems)),
                 prefix: new HarmonyMethod(typeof(ZombiesReloadGuard), nameof(UnlockPrefix)));
+            harmony.Patch(AccessTools.Method(typeof(AmmoPack), nameof(AmmoPack.LoadAmmo)),
+                prefix: new HarmonyMethod(typeof(ZombiesReloadGuard), nameof(LoadPrefix)));
             harmony.Patch(AccessTools.Method(typeof(Firearms), nameof(Firearms.SetRoundIntoWeapon)),
                 finalizer: new HarmonyMethod(typeof(ZombiesReloadGuard), nameof(RoundFinalizer)));
         }
@@ -53,6 +55,28 @@ namespace KennerZombies
                 }
             }
             return false;
+        }
+
+        // 3. (2026-12-02, a teammate's M870 on the headless and the other player's game) The same unfinished reload's commit
+        //    loads its shells first (ReloadInternalMagOperation.CommitReloadWithAmmo -> LoadAmmo): the next shell had no
+        //    place, Item.Parent threw ("Trying to get parent of an item that doesn't have a parent: 7mm") on every later
+        //    draw of that player there, and their guns vanished on their own game. Shells without a place are dropped
+        //    from the reload's queue; if none are left, EFT's own "empty ammo pack" answer, which the commit logs and
+        //    passes over.
+        private static void LoadPrefix(AmmoPack __instance)
+        {
+            var queue = __instance?._ammoPacks;
+            if (queue == null)
+                return;
+            while (queue.Size > 0)
+            {
+                Ammo next = queue.Peek();
+                if (next != null && next.CurrentAddress != null && next.Owner != null)
+                    return;
+                queue.Dequeue();
+                if (_unlockLogs++ < 10)
+                    ZombiesPlugin.Log.LogWarning($"Zombies reload guard: a reload's shell had no place any more ({next?.Id}): left out of the load, the reload goes on");
+            }
         }
 
         private static Exception RoundFinalizer(Exception __exception)

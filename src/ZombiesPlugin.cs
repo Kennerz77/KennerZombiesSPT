@@ -41,7 +41,7 @@ namespace KennerZombies
     {
         public const string PluginGuid = "com.kennerz.zmcore"; // same GUID as the server mod will have (Forge rule)
         public const string PluginName = "Kennerz-ZM_Core";     // Forge rule: "Username-ModName"
-        public const string PluginVersion = "0.2.0";
+        public const string PluginVersion = "0.3.0";
 
         internal static ManualLogSource Log;
 
@@ -98,6 +98,7 @@ namespace KennerZombies
             Safely("leaving a solo match", () => ZombiesLeave.Patch(harmony));
             Safely("after-raid screens", () => ZombiesAfterRaid.Patch(harmony));
             Safely("world fog", () => ZombiesLook.Patch(harmony));
+            Safely("Lab zombie bones", () => ZombiesLabZombie.Patch(harmony));
             Safely("war machine", () => ZombiesWarMachine.Patch(harmony));
             Safely("inertia", () => ZombiesInertia.Patch(harmony));
             Safely("controls keys", () => ZombiesControls.Bind(Config));
@@ -105,7 +106,9 @@ namespace KennerZombies
             Safely("no gun malfunctions", () => ZombiesNoJams.Patch(harmony));
             Safely("no knife charges", () => ZombiesKnifeCharges.Patch(harmony));
             Safely("ray gun blasts", () => ZombiesRayBlast.Patch(harmony));
+            Safely("alternate ammo fling", () => ZombiesFling.Patch(harmony));
             Safely("knife swing event", () => ZombiesSwipe.Patch(harmony));
+            Safely("arcade melee view", () => ZombiesSwipe.HookBashView());
             Safely("shotgun spread", () => ZombiesShotguns.Patch(harmony));
             Safely("Sally", () => ZombiesSally.Patch(harmony));
             Safely("40mm shell blasts", () => ZombiesShells.Patch(harmony));
@@ -114,10 +117,16 @@ namespace KennerZombies
             Safely("reload guard", () => ZombiesReloadGuard.Patch(harmony));
             // Every gun counts as examined in a match, so EFT hands it back after a knife or a drink
             Safely("examined", () => ZombiesExamined.Patch(harmony));
+            Safely("decals", () => ZombiesDecals.Patch(harmony));
             Safely("teammates' blasts and flybys", () => ZombiesBlastFeel.Patch(harmony));
             Safely("throw arm", () => ZombiesThrowArm.Patch(harmony));
             Safely("ray gun cells", () => ZombiesAmmo.PatchRaygunCells(harmony));
             Safely("war machine dump reload", () => ZombiesAmmo.PatchWarMachine(harmony));
+            Safely("shotgun shell reloads", () => ZombiesShellReload.Patch(harmony));
+            Safely("gun name on inspect", () => ZombiesAmmo.PatchInspectName(harmony));
+            Safely("perk bottle buffs", () => ZombiesBottleBuffs.Patch(harmony));
+            Safely("camos in matches", () => ZombiesCamoNet.Start());
+            Safely("lethal grenade picks", () => ZombiesLethal.Start());
             ZombiesRules.Patch(harmony);
             gameObject.AddComponent<ZombiesMenu>();
             gameObject.AddComponent<ZombiesMenuBackground>();
@@ -137,6 +146,10 @@ namespace KennerZombies
             gameObject.AddComponent<Moonlight>();
             Moonlight.Bind(Config, "7. Moonlight");
             gameObject.AddComponent<ZombiesLook>();
+            // A teammate drinking a perk: their left arm at their side (Perk Beverages' bottle flung it out in third person)
+            gameObject.AddComponent<ZombiesDrinkPose>();
+            // "Players are waiting for you to ready up!" for a party member still in the menus (user, 2026-11-30)
+            gameObject.AddComponent<ZombiesReadyNag>();
             ZombiesLook.Bind(Config, "8. Rain");
             gameObject.AddComponent<ZombiesExfilHud>();
             Safely("exfil", () => ZombiesExfil.Bind(Config));
@@ -171,6 +184,15 @@ namespace KennerZombies
             Safely("crawlers", () => ZombiesCrawlers.Bind(Config));
             // Headshot gore on zombies
             Safely("zombie gore", () => ZombiesGore.Install(harmony, Config));
+            // Throwing physics (War Machine M67s, monkey, grenades) and the dev cheat menu (F7) that tunes them live
+            Safely("throwing physics", () => ZombiesThrowTuning.Bind(Config));
+#if !RELEASE
+            Safely("cheat menu", () =>
+            {
+                ZombiesCheats.Bind(Config);
+                gameObject.AddComponent<ZombiesCheats>();
+            });
+#endif
 
             const string tools = "1. Gun library";
             Config.Bind(tools, "Log my guns", false, new ConfigDescription(
@@ -433,6 +455,11 @@ namespace KennerZombies
 
         private void Update()
         {
+            // The frame report ("[profile]", Detailed log on) in a normal raid too: a steady two ~40 ms frames a second show
+            // in zombies matches on every map, outside the mode's timed jobs; the same report in a normal raid tells whether
+            // the game or another mod has them without zombies at all (2026-11-29)
+            if (!ZombiesMatch.Active && ZombiesDebug.FrameReportOn && InRealRaid)
+                ZombiesProfile.Frame();
             bool inHideout = InHideout;
             if (HideoutTestBox && inHideout && _box == null && !_boxLoading && ZombiesAssets.Ready)
                 SpawnBox();
@@ -447,6 +474,8 @@ namespace KennerZombies
             if (inHideout && NudgeEnabled.Value)
                 Nudge();
             ZombiesMainMenu.Tick();
+            ZombiesLevel.Tick();
+            ZombiesChallenges.Tick();
         }
 
         private void SpawnBox()

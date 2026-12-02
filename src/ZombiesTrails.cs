@@ -22,7 +22,9 @@ namespace KennerZombies
 
         public static ConfigEntry<bool> On;
         private const float Spacing = 1.2f, DirectWithin = 15f, Reached = 1.0f;
-        private const int MaxCrumbs = 80, LookAhead = 8, FullRoutesPerFrame = 4;
+        private const int MaxCrumbs = 80, LookAhead = 8, AheadSpan = 12, FullRoutesPerFrame = 4;
+        // A trail longer than this times the straight distance (+10 m) to its player is a loop: take a route instead
+        private const float TrailDetour = 2.5f;
 
         private class Trail
         {
@@ -93,6 +95,10 @@ namespace KennerZombies
 
         public static bool SameFloor(Vector3 a, Vector3 b) => Mathf.Abs(a.y - b.y) < 1.2f;
 
+        // Straight there on foot: one floor, the navmesh's line clear, room for the body (cheapest check first)
+        private static bool Walkable(Vector3 from, Vector3 to) =>
+            SameFloor(from, to) && !NavMesh.Raycast(from, to, out _, NavMesh.AllAreas) && BodyClear(from, to);
+
         public static Vector3 GoalFor(BotOwner z, Vector3 at, Player target, out Kind kind)
         {
             Vector3 goal = target.Transform.position;
@@ -133,16 +139,39 @@ namespace KennerZombies
             }
             // Further along the trail if it can see that far (newest first, a few looks)
             int looks = 0;
+            bool skipped = false;
             for (int s = newest; s > cur && looks < LookAhead; s--, looks++)
-                if (SameFloor(me.position, t.Crumbs[s - t.First]) && !NavMesh.Raycast(me.position, t.Crumbs[s - t.First], out _, NavMesh.AllAreas)
-                    && BodyClear(me.position, t.Crumbs[s - t.First]))
+                if (Walkable(me.position, t.Crumbs[s - t.First]))
                 {
                     cur = s;
+                    skipped = true;
                     break;
                 }
+            // Else the furthest crumb ahead of its own that it can walk straight to (every other one, up to 14 m on). Far
+            // behind, it only ever saw its own next crumb, 1.2 m on: it walked crumb to crumb, every wiggle and strafe the
+            // player made, a new route at each, which read as zig-zagging and skittering instead of one line (user, 2026-11-29)
+            if (!skipped)
+                for (int s = Mathf.Min(newest - LookAhead, cur + AheadSpan); s > cur + 1; s -= 2)
+                    if (Walkable(me.position, t.Crumbs[s - t.First]))
+                    {
+                        cur = s;
+                        break;
+                    }
             // At its crumb with nothing newer in sight: the next one
             if (cur < newest && (t.Crumbs[cur - t.First] - me.position).sqrMagnitude < Reached * Reached)
                 cur++;
+            // Far behind on a trail that loops round (the player ran circles or doubled back): it would walk the whole old
+            // loop while the player is just over there, so the zombies strung out along it instead of making one line
+            // behind the player (user, 2026-11-29). Much more trail left than the way to them: a full route instead, which
+            // brings it in behind the others (the trail picks it up again near the player)
+            float trailLeft = (newest - cur) * Spacing;
+            float straight = Vector3.Distance(me.position, target.Transform.position);
+            if (trailLeft > straight * TrailDetour + 10f)
+            {
+                Following.Remove(z);
+                kind = Kind.Path;
+                return goal;
+            }
             Following[z] = (target.ProfileId, cur);
             kind = Kind.Trail;
             return t.Crumbs[cur - t.First];

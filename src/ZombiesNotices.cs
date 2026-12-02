@@ -12,7 +12,12 @@ namespace KennerZombies
     /// </summary>
     internal static class ZombiesNotices
     {
-        private static bool Zombies => ZombiesMatch.Active || ZombiesMapSelect.Zombies && ZombiesPlugin.AtMenus;
+        // Zombies mode: a zombies match, zombies mode picked anywhere but a normal raid (the end-of-match screens aren't
+        // "at the menus": EFT's weapon mastering pop-ups still came up there, user 2026-11-27), and a while after a zombies
+        // match whatever it says
+        private static bool Zombies =>
+            ZombiesMatch.Active || ZombiesMapSelect.Zombies && (ZombiesPlugin.AtMenus || !ZombiesPlugin.RaidStarted)
+            || UnityEngine.Time.realtimeSinceStartup - ZombiesMatch.LastActiveAt < 300f;
 
         public static void Patch(Harmony harmony)
         {
@@ -65,6 +70,11 @@ namespace KennerZombies
                 ZombiesDebug.Log($"notice dropped (a hint from one of our gun/perk mods, zombies match): {message}");
                 return false;
             }
+            if (EftProgress(message))
+            {
+                ZombiesDebug.Log($"notice dropped (the game's own progress pop-up): {message}");
+                return false;
+            }
             try
             {
                 if (!string.IsNullOrEmpty(message))
@@ -83,13 +93,22 @@ namespace KennerZombies
         {
             if (!Zombies)
                 return true;
-            if (FromEft())
+            if (FromEft() || EftProgress(message))
             {
                 ZombiesDebug.Log($"notice dropped (the game's own): {message}");
                 return false;
             }
             return Message(message);
         }
+
+        // EFT's progress pop-ups by their words: "m1911 mastering leveled up to 1" still came up as our toast in a match
+        // (user, 2026-11-27): it reaches the notification calls from an async step, so its first caller isn't the game's
+        // code. Zombies has its own level / weapon level announcements (ZombiesAnnounce)
+        private static readonly System.Text.RegularExpressions.Regex Progress = new System.Text.RegularExpressions.Regex(
+            @"\bmaster(ing|y)\b|leveled up|levelled up|level up|skill|experience|\bXP\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static bool EftProgress(string message) => !string.IsNullOrEmpty(message) && Progress.IsMatch(message);
 
         private static readonly System.Reflection.Assembly Game = typeof(NotificationManager).Assembly, Ours = typeof(ZombiesNotices).Assembly;
 

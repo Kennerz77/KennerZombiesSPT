@@ -60,9 +60,26 @@ namespace KennerZombies
                     break;
                 case MapEditor.Kind.PerkMachine:
                     SetModel(OtherModPrefab("perk_beverages", "perk_" + Entry.What), MachineScale, Quaternion.identity);
+                    ZombiesPerkGlow.Fix(_model?.gameObject, Entry.What);
                     break;
                 case MapEditor.Kind.PackAPunch:
-                    SetModel(OtherModPrefab("pap_hideout", "pap_machine"), MachineScale, Quaternion.identity);
+                    {
+                        // The player's pick in Dr. K's Lab (Paint Job: Excavation Site): the Origins machine in their
+                        // matches, each player seeing their own (user, 2026-11-27: "i chose the origins pap machine ... in
+                        // stronghold it did not change"), sized to the classic one's height
+                        GameObject classic = OtherModPrefab("pap_hideout", "pap_machine");
+                        GameObject origins = _forMatch && ZombiesLab.Active("pap_origins") ? OtherModPrefab("pap_hideout", "pap_machine_origins") : null;
+                        if (origins != null)
+                        {
+                            float want = PrefabHeight(classic), have = PrefabHeight(origins);
+                            SetModel(origins, MachineScale * (want > 0.01f && have > 0.01f ? want / have : 1f), Quaternion.identity);
+                            // Stood on its spot as drawn, as the PaP mod does in the hideout: its mesh starts a metre above
+                            // its pivot and it came out floating in a match (user, 2026-11-29, co-op test)
+                            StartCoroutine(StandOnSpotLater());
+                        }
+                        else
+                            SetModel(classic, MachineScale, Quaternion.identity);
+                    }
                     break;
                 case MapEditor.Kind.Door:
                     GameObject door = ZombiesAssets.Model("zm_door_" + Entry.What);
@@ -191,6 +208,10 @@ namespace KennerZombies
         /// <summary>A wall decal (the original's blood hands, drips, scrawl, chalk): a cut-out quad on the wall, facing out of it.</summary>
         private void MakeDecal()
         {
+            // A Fika headless draws nothing anyone sees, and has none of these shaders (Shader.Find gave null: every decal
+            // threw, and before 2026-11-29 the first one stopped the whole One Room match being built there)
+            if (ZombiesNet.Headless)
+                return;
             string name = string.IsNullOrEmpty(Entry.What) ? "blood_hand_01" : Entry.What;
             if (!DecalTextures.TryGetValue(name, out Texture2D tex) || tex == null)
             {
@@ -207,6 +228,8 @@ namespace KennerZombies
             Destroy(q.GetComponent<Collider>());
             q.transform.SetParent(transform, false);
             Shader shader = new[] { "Sprites/Default", "Unlit/Transparent Cutout", "Unlit/Transparent" }.Select(Shader.Find).FirstOrDefault(sh => sh != null && sh.isSupported);
+            if (shader == null)
+                return;
             var m = new Material(shader) { mainTexture = tex, color = Color.white, name = "zm_decal" };
             Renderer r = q.GetComponent<Renderer>();
             r.sharedMaterial = m;
@@ -326,6 +349,70 @@ namespace KennerZombies
             return true;
         }
 
+        /// <summary>
+        /// Solid as drawn: a collider on every piece of its model as seen up close (SolidLooking), on that layer. A skinned
+        /// piece gets its posed mesh baked (made here, so it can be cooked), a plain one its own mesh when readable, else a
+        /// box round that piece (in its own space, so turned with it). Glass, glows and other see-through pieces are left out
+        /// (no invisible walls). The pieces' colliders ride on them (Origins' stand-on-spot shift moves them too). The count made.
+        /// For Pack-a-Punch: one box the editor entry's size didn't fit either model (the Origins rocks spread far past it,
+        /// players walked into both: user, 2026-11-29).
+        /// </summary>
+        public int AddModelSolids(int layer)
+        {
+            if (_model == null)
+                return 0;
+            int made = 0;
+            foreach (Renderer r in SolidLooking())
+            {
+                if (r == null || !r.transform.IsChildOf(_model) || r is TrailRenderer || r is SpriteRenderer)
+                    continue;
+                Material m = r.sharedMaterial;
+                if (m != null && m.renderQueue >= 2500)
+                    continue;
+                Mesh mesh = null;
+                bool cookable = false, skinned = false;
+                if (r is SkinnedMeshRenderer smr && smr.sharedMesh != null)
+                {
+                    mesh = new Mesh();
+                    smr.BakeMesh(mesh, false);
+                    cookable = skinned = true;
+                }
+                else if (r is MeshRenderer)
+                {
+                    mesh = r.GetComponent<MeshFilter>()?.sharedMesh;
+                    cookable = mesh != null && mesh.isReadable;
+                }
+                if (mesh == null || mesh.bounds.size.sqrMagnitude < 1e-6f)
+                    continue;
+                var go = new GameObject("KZ_Solid");
+                go.transform.SetParent(r.transform, false);
+                if (layer >= 0)
+                    go.layer = layer;
+                // A baked skinned mesh may come out at its drawn size already (the model's scale in it): riding on the piece
+                // it got that scale a second time, so the Origins machine's one collider was a third of its size and players
+                // walked into it (user, 2026-11-30). Whichever matches what's drawn
+                if (skinned)
+                {
+                    Vector3 ls = r.transform.lossyScale;
+                    float baked = mesh.bounds.size.magnitude, drawn = r.bounds.size.magnitude, scaled = baked * Mathf.Abs(ls.x);
+                    bool drawnSize = Mathf.Abs(baked - drawn) < Mathf.Abs(scaled - drawn);
+                    if (drawnSize && ls.x != 0f && ls.y != 0f && ls.z != 0f)
+                        go.transform.localScale = new Vector3(1f / ls.x, 1f / ls.y, 1f / ls.z);
+                    ZombiesDebug.Log($"{Entry?.Type} solid: skinned {r.name} baked {baked:0.00} m, drawn {drawn:0.00} m, scale {ls.x:0.000}: {(drawnSize ? "baked at drawn size" : "baked unscaled")}");
+                }
+                if (cookable && mesh.vertexCount > 0)
+                    go.AddComponent<MeshCollider>().sharedMesh = mesh;
+                else
+                {
+                    BoxCollider box = go.AddComponent<BoxCollider>();
+                    box.center = mesh.bounds.center;
+                    box.size = mesh.bounds.size;
+                }
+                made++;
+            }
+            return made;
+        }
+
         /// <summary>A solid box its size on this object (for a match: doors, debris, machines).</summary>
         public BoxCollider AddSolid(int layer)
         {
@@ -421,6 +508,42 @@ namespace KennerZombies
             MeshFilter mf = prefab != null ? prefab.GetComponentInChildren<MeshFilter>() : null;
             Vector3 size = mf?.sharedMesh != null ? mf.sharedMesh.bounds.size : Vector3.one;
             return size.x < size.z ? Quaternion.Euler(0f, 90f, 0f) : Quaternion.identity;
+        }
+
+        private static readonly System.Collections.Generic.Dictionary<GameObject, float> Heights = new System.Collections.Generic.Dictionary<GameObject, float>();
+
+        // A prefab's drawn height at scale 1 (a copy made, measured and thrown away; kept)
+        private static float PrefabHeight(GameObject prefab)
+        {
+            if (prefab == null)
+                return 0f;
+            if (Heights.TryGetValue(prefab, out float h))
+                return h;
+            GameObject copy = Instantiate(prefab);
+            copy.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            copy.transform.localScale = Vector3.one;
+            h = BoxGuns.VisibleBounds(copy).size.y;
+            Destroy(copy);
+            return Heights[prefab] = h;
+        }
+
+        // A couple of frames in (drawn, posed by its animator): its lowest drawn point brought down (or up) onto its spot
+        private IEnumerator StandOnSpotLater()
+        {
+            yield return null;
+            yield return null;
+            if (_model == null)
+                yield break;
+            Renderer[] parts = _model.GetComponentsInChildren<Renderer>(false).Where(r => r.enabled && !(r is ParticleSystemRenderer)).ToArray();
+            if (parts.Length == 0)
+                yield break;
+            float bottom = parts.Min(r => r.bounds.min.y);
+            float off = bottom - transform.position.y;
+            if (Mathf.Abs(off) > 0.03f)
+            {
+                _model.position += Vector3.down * off;
+                ZombiesPlugin.Log.LogInfo($"Zombies PaP: Origins machine stood on its spot ({off:0.00} m {(off > 0f ? "down" : "up")})");
+            }
         }
 
         private void SetModel(GameObject prefab, float baseScale, Quaternion turn)

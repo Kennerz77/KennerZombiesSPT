@@ -165,7 +165,7 @@ namespace KennerZombies
             Mine = State.Down;
             _downAt = Time.time;
             ZombiesStats.Mine.Downs++;
-            ZombiesPlugin.Log.LogInfo($"Zombies: down{(Solo && _downWithQuickRevive && _soloRevives < 3 ? $" (Quick Revive: up in {SoloSelfRevive.Value:0} s)" : "")}");
+            ZombiesPlugin.Log.LogInfo($"Zombies: down{(Solo && _downWithQuickRevive && _soloRevives < ZombiesPerkTree.SoloRevives ? $" (Quick Revive: up in {SoloSelfRevive.Value:0} s)" : "")}");
             if (!player.IsInPronePose)
                 player.ToggleProne();
             player.EnableSprint(false);
@@ -215,6 +215,10 @@ namespace KennerZombies
                 // Only those 20 shots: no reserve, no spare cells to reload with, until you're up
                 _raygunHeld = ZombiesAmmo.HoldRaygunForLastStand(player, gun);
             }
+            // A plain M1911: a full mag and what the match starts with behind it (user, 2026-12-02: "the downed 1911 unpapped
+            // should have the spawn reserve"); a Pack-a-Punched one keeps the original's 7 rounds and nothing more
+            else if (gun.TemplateId.ToString() == M1911Tpl && !ZombiesPaP.Infused(gun))
+                _ammoHeld = ZombiesAmmo.HoldForLastStand(player, gun, 8, ZombiesAmmo.StartReserveFor(gun));
             else
                 _ammoHeld = ZombiesAmmo.HoldForLastStand(player, gun, 7);
             if (player.HandsController?.Item != gun)
@@ -232,8 +236,11 @@ namespace KennerZombies
 
         // ---------- Up again ----------
 
-        /// <summary>Revived (a teammate, solo Quick Revive, or F12).</summary>
-        public static void Revive(Player player, string how, bool swapBack = true)
+        /// <summary>
+        /// Revived (a teammate, solo Quick Revive, or F12). A teammate's revive carries their own Quick Revive upgrades
+        /// for you (<paramref name="helperPicks"/>, ZombiesPerkTree.HelperPicks) and who they are (Rally's burst goes back to them).
+        /// </summary>
+        public static void Revive(Player player, string how, bool swapBack = true, byte helperPicks = 0, string helper = null)
         {
             if (Mine != State.Down || player == null)
                 return;
@@ -242,6 +249,9 @@ namespace KennerZombies
             ZombiesSlaps.Reset();
             // A moment to get out of trouble after the revive (user, 2026-11-11)
             ZombiesSlaps.SafeUntil = Time.time + ZombiesSlaps.Grace;
+            // Quick Revive's upgrades (Patch Up, Field Medic, Rally) when it was had going down
+            if (how != "respawned")
+                ZombiesPerkTree.GotUp(player, _downWithQuickRevive, helperPicks, helper);
             if (_standGun != null)
             {
                 if (_cellsHeld != null)
@@ -357,7 +367,11 @@ namespace KennerZombies
         private static System.Collections.IEnumerator RespawnKit(Player player)
         {
             if (ZombiesMatch.StartSpot is Vector3 spot)
+            {
                 player.Teleport(spot, false);
+                if (ZombiesMatch.StartYaw is float yaw)
+                    player.MovementContext.Rotation = new Vector2(yaw, 0f);
+            }
             bool emptied = false;
             try { player.SetEmptyHands(_ => emptied = true); } catch { emptied = true; }
             float until = Time.realtimeSinceStartup + 4f;
@@ -404,7 +418,7 @@ namespace KennerZombies
             ZombiesMatch.RestorePoints(RespawnPoints);
             BoxGuns.Gun starter = ZombiesLoadout.Starter;
             if (starter != null)
-                yield return BoxGive.Give(starter, player);
+                yield return BoxGive.Give(starter, player, rack: false);
             ZombiesPlugin.Log.LogInfo($"Zombies: respawned with the {starter?.Name ?? "starting gun"}");
             // The gun must end up in the hands: if it didn't come out, it's drawn past whatever held EFT up
             string tpl = starter != null ? BoxGuns.Template(starter) : null;
@@ -486,13 +500,20 @@ namespace KennerZombies
                         _downAt += Time.deltaTime;
                 }
                 float down = Time.time - _downAt;
-                if (Solo && _downWithQuickRevive && _soloRevives < 3 && down >= SoloSelfRevive.Value)
+                if (Solo && _downWithQuickRevive && _soloRevives < ZombiesPerkTree.SoloRevives && down >= ZombiesPerkTree.SelfReviveSeconds(SoloSelfRevive.Value))
                 {
                     _soloRevives++;
-                    Revive(me, $"Quick Revive {_soloRevives}/3");
-                    if (_soloRevives >= 3)
+                    // Phoenix: the last self-revive keeps the perks
+                    if (_soloRevives >= ZombiesPerkTree.SoloRevives && ZombiesPerkTree.KeepPerksOnLastSelfRevive)
+                        ZombiesPerks.GiveBackLost();
+                    Revive(me, $"Quick Revive {_soloRevives}/{ZombiesPerkTree.SoloRevives}");
+                    if (_soloRevives >= ZombiesPerkTree.SoloRevives)
                         QuickReviveMachineLeaves();
                 }
+                // Phoenix in co-op: once a match, up on your own (as solo Quick Revive's time)
+                else if (!Solo && down >= ZombiesPerkTree.SelfReviveSeconds(SoloSelfRevive.Value) && _beingRevivedStart < 0f
+                         && ZombiesPerkTree.PhoenixNow(_downWithQuickRevive))
+                    Revive(me, "Phoenix");
                 else if (down >= BleedOutTime.Value)
                     BleedOut(me);
             }
@@ -531,9 +552,9 @@ namespace KennerZombies
                 by = _reviverName ?? "";
                 return true;
             }
-            if (Solo && _downWithQuickRevive && _soloRevives < 3)
+            if (Solo && _downWithQuickRevive && _soloRevives < ZombiesPerkTree.SoloRevives)
             {
-                fill = Mathf.Clamp01((Time.time - _downAt) / Mathf.Max(0.1f, SoloSelfRevive.Value));
+                fill = Mathf.Clamp01((Time.time - _downAt) / Mathf.Max(0.1f, ZombiesPerkTree.SelfReviveSeconds(SoloSelfRevive.Value)));
                 return true;
             }
             return false;
@@ -579,7 +600,9 @@ namespace KennerZombies
                 // Points for the revive (user, 2026-11-09; F12 "Points for a revive")
                 if (RevivePoints != null && RevivePoints.Value > 0)
                     ZombiesMatch.AddPoints(RevivePoints.Value);
-                ZombiesNet.Revive(near.ProfileId);
+                // Your own Quick Revive upgrades go with the revive (Second Chance, Field Medic: for the one you got up)
+                ZombiesNet.Revive(near.ProfileId, ZombiesPerkTree.HelperPicks(HasQuickRevive()));
+                ZombiesPerkTree.RevivedSomeone(HasQuickRevive());
                 ZombiesNet.Downed.Remove(near.ProfileId);
                 _revivingWho = null;
                 _teamReviveStart = -1f;
@@ -602,15 +625,11 @@ namespace KennerZombies
             if (_gunAway)
                 return;
             _gunAway = true;
-            _gunBeforeRevive = me.HandsController?.Item as Weapon;
-            try
-            {
-                me.SetEmptyHands(_ => { });
-            }
-            catch (Exception e)
-            {
-                ZombiesPlugin.Log.LogWarning($"Zombies: gun not put away for the revive ({e.Message})");
-            }
+            // The gun stays in hand (no trigger and no hand changes meanwhile: ZombiesSwipe's trigger block,
+            // ZombiesControls). Putting it away and drawing it back fought a Fika headless's copy of the hands: the gun
+            // drawn after the revive kept vanishing and every swap to it was refused for the rest of the match (user,
+            // 2026-11-29: "got hands bug reviving team mate")
+            _gunBeforeRevive = null;
         }
 
         private static void GunBack(Player me)
@@ -620,7 +639,7 @@ namespace KennerZombies
             _gunAway = false;
             if (Mine != State.Up)
                 return;
-            // Only from empty hands: something already in them (drawn meanwhile) is left as it is
+            // Only from empty hands (the gun now stays in hand for a revive: nothing to draw back then)
             if (!(me.HandsController is Player.EmptyHandsController))
                 return;
             Weapon before = _gunBeforeRevive;
@@ -884,7 +903,8 @@ namespace KennerZombies
             }
         }
 
-        private static float ReviveSeconds() => HasQuickRevive() ? QuickReviveTime.Value : ReviveTime.Value;
+        // Speed Cola's Rapid Response and Quick Revive's Steady Hands: quicker again
+        private static float ReviveSeconds() => (HasQuickRevive() ? QuickReviveTime.Value : ReviveTime.Value) / ZombiesPerkTree.TeamReviveSpeed;
 
         // ---------- On screen ----------
 
@@ -984,13 +1004,22 @@ namespace KennerZombies
             LoadIcon();
             if (_frame != null && _fill != null)
             {
-                // The original's revive icon: its inside white, to orange, to red as they bleed out; the frame and REVIVE on top
+                // The original's revive icon, white; as they bleed out the colour rises up it from the bottom, over the whole
+                // icon (the frame and REVIVE too), orange turning deep red as it nears the top (user, 2026-11-29)
                 float iw = size * 1.6f, ih = iw * _frame.height / Mathf.Max(1f, _frame.width);
                 var r = new Rect(x - iw * 0.5f, y - ih * 0.5f, iw, ih);
-                GUI.color = c;
-                GUI.DrawTexture(r, _fill);
                 GUI.color = Color.white;
+                GUI.DrawTexture(r, _fill);
                 GUI.DrawTexture(r, _frame);
+                float level = Mathf.Clamp01(bleed);
+                if (level > 0.001f)
+                {
+                    var risen = new Rect(r.x, r.yMax - ih * level, iw, ih * level);
+                    var lower = new Rect(0f, 0f, 1f, level); // texture coordinates start at the bottom
+                    GUI.color = Color.Lerp(new Color(1f, 0.55f, 0.1f), new Color(0.75f, 0.02f, 0.02f), level);
+                    GUI.DrawTextureWithTexCoords(risen, _fill, lower);
+                    GUI.DrawTextureWithTexCoords(risen, _frame, lower);
+                }
                 size = ih;
             }
             else

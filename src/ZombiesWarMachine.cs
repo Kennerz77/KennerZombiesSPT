@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Linq;
 using Comfort.Common;
 using EFT;
 using EFT.Ballistics;
@@ -29,7 +30,10 @@ namespace KennerZombies
         private static int _depth, _depthFrame = -1;
         private static bool _inShot;
         private static float _armTime;
-        private static object _template;
+        private static AmmoTemplate _template;
+
+        /// <summary>No arming time at all: under 0, as a shell that hits in its first frame can have flown a hair under 0 s.</summary>
+        internal const float NoArming = -1f;
 
         // How fast the plain War Machine's M67 leaves the barrel (m/s): a lob, not a shell (user, 2026-11-15: "shoot M67s
         // which travel, roll, bounce and cook")
@@ -43,6 +47,55 @@ namespace KennerZombies
             // The shot itself: the plain War Machine's M67 leaves the muzzle here
             harmony.Patch(AccessTools.Method(typeof(Player.FirearmController), nameof(Player.FirearmController.InitiateShot)),
                 postfix: new HarmonyMethod(typeof(ZombiesWarMachine), nameof(Fired)));
+            PatchTrigger(harmony);
+            // The PaP'd shell's explosion effect: the cheat menu's pick, if any (user, 2026-11-26: too big)
+            harmony.Patch(AccessTools.Method(typeof(Systems.Effects.Effects), nameof(Systems.Effects.Effects.EmitGrenade)),
+                prefix: new HarmonyMethod(typeof(ZombiesWarMachine), nameof(PapLook)) { priority = Priority.Last });
+        }
+
+        // ---------- A short wait between shots (user, 2026-12-01: "should be slight delay per shot on the war machine";
+        // it fired as fast as it was clicked, about 0.2 s apart) ----------
+
+        private const float ShotGap = 0.45f;
+        private static float _nextShot;
+
+        // SetTriggerPressed on every firearm controller (EFT's and Fika's overrides), as ZombiesSwipe's
+        private static void PatchTrigger(Harmony harmony)
+        {
+            var prefix = new HarmonyMethod(typeof(ZombiesWarMachine), nameof(WaitForNextShot));
+            foreach (System.Type t in AccessTools.AllTypes().Where(t =>
+                         (t.Assembly.GetName().Name == "Assembly-CSharp" || t.Assembly.GetName().Name.StartsWith("Fika"))
+                         && typeof(Player.FirearmController).IsAssignableFrom(t)))
+                foreach (var m in AccessTools.GetDeclaredMethods(t).Where(m => m.Name == nameof(Player.FirearmController.SetTriggerPressed)
+                             && !m.IsAbstract && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(bool)))
+                    harmony.Patch(m, prefix: prefix);
+        }
+
+        private static bool WaitForNextShot(Player.FirearmController __instance, object[] __args)
+        {
+            if (!ZombiesMatch.Active || Time.time >= _nextShot || !(__args.Length > 0 && __args[0] is bool pressed && pressed)
+                || __instance?.Item?.TemplateId.ToString() != M32)
+                return true;
+            return !ReferenceEquals(Singleton<GameWorld>.Instance?.MainPlayer?.HandsController, __instance);
+        }
+
+        /// <summary>
+        /// The barrel is through the floor or a wall (aimed down at your feet, above all crouched or prone): what it went
+        /// through, between the eyes and the muzzle. A shell fired from there starts past it and never hits it.
+        /// </summary>
+        internal static bool BarrelPast(Player me, Vector3 muzzle, out RaycastHit hit)
+        {
+            hit = default;
+            return me?.CameraPosition != null && Physics.Linecast(me.CameraPosition.position, muzzle, out hit, HitMask, QueryTriggerInteraction.Ignore);
+        }
+
+        private static void PapLook(ref string ename)
+        {
+            if (!_inShot)
+                return;
+            string look = ZombiesThrowTuning.Look(ZombiesThrowTuning.WmPapLook);
+            if (look != null)
+                ename = look;
         }
 
         /// <summary>
@@ -59,14 +112,43 @@ namespace KennerZombies
                     return;
                 Player me = Singleton<GameWorld>.Instance?.MainPlayer;
                 Item weapon = __instance.Item;
-                if (me == null || !ReferenceEquals(me.HandsController, __instance) || weapon?.TemplateId.ToString() != M32 || ZombiesPaP.Infused(weapon))
+                if (me == null || !ReferenceEquals(me.HandsController, __instance) || weapon?.TemplateId.ToString() != M32)
                     return;
                 // InitiateShot(weapon, ammo, shotPosition, shotDirection, fireportPosition, chamberIndex, overheat)
                 Item ammo = __args.Length > 1 ? __args[1] as Item : null;
                 if (__args.Length < 4 || !(__args[2] is Vector3 from) || !(__args[3] is Vector3 dir) || ammo == null)
                     return;
+                // The launcher's thunk, plain or Pack-a-Punched (user, 2026-11-26: "obvious thunking sounds when shot")
+                Thunk(from);
+                _nextShot = Time.time + ShotGap;
+                if (ZombiesPaP.Infused(weapon))
+                {
+                    // Its shell starts past the floor: set off on it (else it goes off where it lands, ShotDelegate)
+                    if (BarrelPast(me, from, out RaycastHit through))
+                    {
+                        ExplosiveAmmoComponent shell = ammo.GetItemComponent<ExplosiveAmmoComponent>();
+                        ZombiesDebug.Log($"war machine (PaP): the barrel is through {through.collider.name}, set off on it");
+                        if (shell != null)
+                            GoOff(shell, through.point, through.normal, me.ProfileId, Ballistics(), weapon, (shell.Template as AmmoTemplate)?.ExplosionType);
+                    }
+                    return;
+                }
                 Vector3 start = from + dir.normalized * 0.4f;
-                Vector3 velocity = dir.normalized * LaunchSpeed;
+                // Never started past the floor or a wall (aimed down, above all crouched or prone, 0.4 m out of the muzzle
+                // was already under the floor, so it fell away without ever hitting it): from the eyes to the start, whatever
+                // is in the way is where it starts, and its first step hits it
+                Vector3 eyes = me.CameraPosition != null ? me.CameraPosition.position : from;
+                if (Physics.Linecast(eyes, start, out RaycastHit inTheWay, HitMask, QueryTriggerInteraction.Ignore))
+                {
+                    start = inTheWay.point + inTheWay.normal * (Radius + 0.02f);
+                    ZombiesDebug.Log($"war machine: the barrel is against {inTheWay.collider.name}: the M67 starts on it");
+                }
+                // Tilted up a little from the aim (ZombiesThrowTuning: the arc comes down on where you aim)
+                Vector3 aim = dir.normalized;
+                Vector3 side = Vector3.Cross(Vector3.up, aim);
+                if (side.sqrMagnitude > 0.0001f)
+                    aim = Quaternion.AngleAxis(-ZombiesThrowTuning.Get(ZombiesThrowTuning.WmLift, 0f), side.normalized) * aim;
+                Vector3 velocity = aim * ZombiesThrowTuning.Get(ZombiesThrowTuning.WmSpeed, LaunchSpeed);
                 Launch(start, velocity, me.ProfileId, ammo.TemplateId.ToString(), weapon, FuseTime);
                 if (ZombiesNet.Online)
                     ZombiesNet.WarMachineM67(start, velocity, me.ProfileId, ammo.TemplateId.ToString());
@@ -85,6 +167,7 @@ namespace KennerZombies
                 if (!ZombiesMatch.Active)
                     return;
                 Item weapon = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), M32, null);
+                Thunk(start);
                 Launch(start, velocity, who, ammoTpl, weapon, FuseTime);
             }
             catch (System.Exception e)
@@ -93,21 +176,46 @@ namespace KennerZombies
             }
         }
 
+        // A 40mm launch: data\sounds\zm_wm_thunk_0-2.wav (made for us: a low dropping boom, the tube's pop, a puff of air)
+        private static void Thunk(Vector3 at)
+        {
+            try
+            {
+                ZombiesSounds.At("zm_wm_thunk_#", at, 1f, 45f);
+            }
+            catch
+            {
+            }
+        }
+
         private static void Launch(Vector3 start, Vector3 velocity, string who, string ammoTpl, Item weapon, float seconds)
         {
             Item ammo = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), ammoTpl, null);
             ExplosiveAmmoComponent boom = ammo?.GetItemComponent<ExplosiveAmmoComponent>();
-            object template = boom == null ? null : Traverse.Create(boom).Property("Template").GetValue();
-            string effect = template == null ? null : Traverse.Create(template).Field("ExplosionType").GetValue<string>();
-            GameWorld world = Singleton<GameWorld>.Instance;
-            var calc = world == null ? null : Traverse.Create(world).Property("SharedBallisticsCalculator").GetValue<IBallisticsCalculator>()
-                       ?? Traverse.Create(world).Field("SharedBallisticsCalculator").GetValue<IBallisticsCalculator>();
+            string effect = (boom?.Template as AmmoTemplate)?.ExplosionType;
+            IBallisticsCalculator calc = Ballistics();
             if (boom == null)
             {
                 ZombiesPlugin.Log.LogWarning($"Zombies: the War Machine's M67 has no blast ({ammoTpl}): not fired");
                 return;
             }
             ZombiesPlugin.Instance.StartCoroutine(Fuse(boom, start, velocity, who, calc, weapon, effect, seconds));
+        }
+
+        private static IBallisticsCalculator Ballistics()
+        {
+            GameWorld world = Singleton<GameWorld>.Instance;
+            return world == null ? null : Traverse.Create(world).Property("SharedBallisticsCalculator").GetValue<IBallisticsCalculator>()
+                   ?? Traverse.Create(world).Field("SharedBallisticsCalculator").GetValue<IBallisticsCalculator>();
+        }
+
+        private static void GoOff(ExplosiveAmmoComponent boom, Vector3 at, Vector3 normal, string who, IBallisticsCalculator calc, Item weapon, string effect)
+        {
+            if (Singleton<Effects>.Instantiated && !string.IsNullOrEmpty(effect))
+                // Volume 1: the last argument is the bang's loudness (0 left it silent: user, 2026-11-26)
+                Singleton<Effects>.Instance.EmitGrenade(effect, at, normal, 1f);
+            if (calc != null)
+                Grenade.Explosion(null, boom, at, who, calc, weapon, normal * 0.08f);
         }
 
         // Prefix: false skips the game's own handling of the hit (the plain War Machine's shell does nothing at all)
@@ -131,15 +239,16 @@ namespace KennerZombies
                 if (!ZombiesPaP.Infused(shotResult.Weapon))
                     return false;
                 ExplosiveAmmoComponent boom = shotResult.Ammo.GetItemComponent<ExplosiveAmmoComponent>();
-                object template = boom == null ? null : Traverse.Create(boom).Property("Template").GetValue();
-                if (template == null)
+                // Typed, so a wrong name can't compile: Template is a field, and asking for it as a property always gave
+                // null, so the arming time (0.04 s, about 3 m) was never skipped (user, 2026-12-01: "still noob tubes")
+                // (Its shrapnel comes through here too, with no blast of its own)
+                if (!(boom?.Template is AmmoTemplate template))
                     return true;
-                Traverse t = Traverse.Create(template);
                 _inShot = true;
                 _template = template;
-                _armTime = t.Field("FuzeArmTimeSec").GetValue<float>();
+                _armTime = template.FuzeArmTimeSec;
                 // Papped: off on impact, however close
-                t.Field("FuzeArmTimeSec").SetValue(0f);
+                template.FuzeArmTimeSec = NoArming;
             }
             catch (System.Exception e)
             {
@@ -157,7 +266,7 @@ namespace KennerZombies
             _inShot = false;
             try
             {
-                Traverse.Create(_template).Field("FuzeArmTimeSec").SetValue(_armTime);
+                _template.FuzeArmTimeSec = _armTime;
             }
             catch
             {
@@ -165,11 +274,35 @@ namespace KennerZombies
             _template = null;
         }
 
-        // The M67 out of the barrel: it flies, bounces off what it hits and rolls (a real body, its own model), a red light
-        // blinking faster as the fuse runs down, then the bang where it ended up (user, 2026-11-13 / 11-15: "fire M67s")
+        // The M67 out of the barrel: it flies, bounces off what it hits and rolls (a real body, its own model), then the bang where it ended up (user, 2026-11-13 / 11-15: "fire M67s")
         // The flying M67: its size, what it hits (the map, not bodies), how much of a hit's speed it keeps
-        private const float Radius = 0.035f, FlightBounce = 0.32f, Grip = 0.7f;
+        private const float Radius = 0.035f, FlightBounce = 0.32f, Grip = 0.7f, PointBlank = 4f;
         private static readonly int HitMask = LayerMask.GetMask("HighPolyCollider", "LowPolyCollider", "Terrain", "Default");
+
+        private static Material _trailMat;
+
+        private static void Trail(GameObject go)
+        {
+            try
+            {
+                if (_trailMat == null)
+                    _trailMat = new Material(Shader.Find("Sprites/Default"));
+                TrailRenderer t = go.AddComponent<TrailRenderer>();
+                t.sharedMaterial = _trailMat;
+                t.time = 0.45f;
+                t.minVertexDistance = 0.05f;
+                t.startWidth = 0.014f;
+                t.endWidth = 0f;
+                t.startColor = new Color(1f, 1f, 1f, 0.75f);
+                t.endColor = new Color(1f, 1f, 1f, 0f);
+                t.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                t.receiveShadows = false;
+            }
+            catch (System.Exception e)
+            {
+                ZombiesDebug.Log($"war machine trail: {e.Message}");
+            }
+        }
 
         private static IEnumerator Fuse(ExplosiveAmmoComponent boom, Vector3 at, Vector3 velocity, string who, IBallisticsCalculator calc,
             Item weapon, string effect, float seconds)
@@ -184,11 +317,11 @@ namespace KennerZombies
             // a bounce off it (a third of the speed into it), grip along it, and a roll to a stop
             Vector3 vel = velocity, spinAxis = Random.onUnitSphere;
             float spin = 720f;
-            var lamp = new GameObject("Blink");
-            lamp.transform.SetParent(go.transform, false);
-            Light blink = lamp.AddComponent<Light>();
-            blink.color = new Color(1f, 0.15f, 0.1f);
-            blink.range = 1.5f;
+            // No blinking light (user, 2026-11-30: "war machine nades dont need to flash")
+            // A thin white trail behind it, so you can see where it goes (user, 2026-11-26), and it shows on the grenade
+            // indicator like a thrown M67
+            Trail(go);
+            ZombiesGrenadeIndicator.Track(go.transform);
             // The M67's own model (loads in a moment; the body flies meanwhile)
             Item m67 = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), ZombiesGrenades.M67, null);
             if (m67 != null)
@@ -212,22 +345,33 @@ namespace KennerZombies
                     model.transform.position += go.transform.position - b.center;
                 }));
             float end = Time.time + seconds;
-            bool resting = false;
+            bool resting = false, first = true;
+            Vector3 firedFrom = at;
             while (Time.time < end && ZombiesMatch.Active && go != null)
             {
                 float left = end - Time.time;
-                blink.intensity = Mathf.Repeat(Time.time * Mathf.Lerp(8f, 2f, left / FuseTime), 1f) < 0.5f ? 1.2f : 0f;
                 float dt = Mathf.Min(Time.deltaTime, 0.05f);
                 if (!resting)
                 {
-                    vel += Physics.gravity * dt;
+                    // Gravity and air drag from ZombiesThrowTuning (the cheat menu's Physics tab)
+                    vel += Physics.gravity * (ZombiesThrowTuning.Get(ZombiesThrowTuning.WmGravity, 1f) * dt);
+                    vel *= Mathf.Max(0f, 1f - ZombiesThrowTuning.Get(ZombiesThrowTuning.WmDrag, 0f) * dt);
                     Vector3 move = vel * dt;
                     float dist = move.magnitude;
                     if (dist > 0f && Physics.SphereCast(at, Radius, move / dist, out RaycastHit hit, dist, HitMask, QueryTriggerInteraction.Ignore))
                     {
                         at = at + move / dist * hit.distance + hit.normal * 0.002f;
+                        // Fired into the ground at your feet (user, 2026-11-30: "shooting the war machine ... at the floor does
+                        // not explode on impact"): the first thing it hits, within PointBlank of the barrel, sets it off there
+                        if (first && Vector3.Distance(firedFrom, at) <= PointBlank)
+                        {
+                            normal = hit.normal;
+                            ZombiesDebug.Log($"war machine: shell hit {Vector3.Distance(firedFrom, at):0.0} m from the barrel, set off at once");
+                            break;
+                        }
+                        first = false;
                         Vector3 into = Vector3.Project(vel, hit.normal), along = vel - into;
-                        vel = -into * FlightBounce + along * Grip;
+                        vel = -into * ZombiesThrowTuning.Get(ZombiesThrowTuning.WmBounce, FlightBounce) + along * ZombiesThrowTuning.Get(ZombiesThrowTuning.WmGrip, Grip);
                         spin *= 0.6f;
                         // Slow on something it can lie on: it stops there
                         if (hit.normal.y > 0.6f && vel.magnitude < 0.6f)
@@ -251,11 +395,8 @@ namespace KennerZombies
             try
             {
                 // The M67's own blast (the 40mm shell's effect name isn't one of the grenade effects: nothing showed)
-                if (Singleton<Effects>.Instantiated)
-                    Singleton<Effects>.Instance.EmitGrenade("Grenade_new", at, normal, 0);
-                if (calc != null)
-                    Grenade.Explosion(null, boom, at, who, calc, weapon, normal * 0.08f);
-                ZombiesDebug.Log($"war machine: shell went off at {at} after its fuse");
+                GoOff(boom, at, normal, who, calc, weapon, "Grenade_new");
+                ZombiesDebug.Log($"war machine: shell went off at {at}");
             }
             catch (System.Exception e)
             {

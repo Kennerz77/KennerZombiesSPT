@@ -65,6 +65,7 @@ namespace KennerZombies
                 Others.Clear();
                 _ready = false;
                 _autoStarted = false;
+                _canStartSince = -1f;
                 _start = null;
                 ZombiesPlugin.Log.LogInfo($"Zombies lobby: open ({(ZombiesNet.IsHost ? "host" : "joined")})");
             }
@@ -100,6 +101,20 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogInfo($"Zombies lobby: the whole party's in ({ZombiesParty.Expected}: {1 + Others.Count} in the lobby, Fika counts {ZombiesNet.FikaPlayers?.Invoke()}), starting");
                 Start();
             }
+            // Someone never arrives (2026-11-30: a member in Dr. K's Lab never joined and the leader sat on the loading
+            // screen at 35% for 8 minutes): after WaitAtMost the match starts with whoever's in; the rest can REJOIN
+            if (CanStart && Starter && ZombiesParty.Expected > 1 && !_autoStarted)
+            {
+                if (_canStartSince < 0f)
+                    _canStartSince = now;
+                else if (now - _canStartSince > WaitAtMost)
+                {
+                    _autoStarted = true;
+                    ZombiesPlugin.Log.LogWarning($"Zombies lobby: {ZombiesParty.Expected - 1 - Others.Count} of the party never arrived in {WaitAtMost:0} s ({1 + Others.Count} in: {string.Join(", ", Others.Values.Select(o => o.Name))}); starting without them, they can REJOIN");
+                    ZombiesPlugin.Notify("Starting without the players who didn't arrive: they can rejoin from the menu.");
+                    Start();
+                }
+            }
             ZombiesLoadout.Stage = CanStart ? "Lobby: start when everyone's in" : _start == null && ZombiesNet.IsHost ? "Loading the map" : "Lobby: waiting for the host";
             if (now >= _nextBeat && !ZombiesNet.Headless)
             {
@@ -127,6 +142,8 @@ namespace KennerZombies
         }
 
         private static bool _autoStarted;
+        private static float _canStartSince = -1f;
+        private const float WaitAtMost = 60f;
 
         // Who presses Fika's start: the host's game, or with a Fika headless hosting, the lobby's leader (Fika gives
         // the headless's requester the start button)

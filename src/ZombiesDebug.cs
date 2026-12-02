@@ -39,8 +39,9 @@ namespace KennerZombies
             const string health = "12. Debug: health and slaps";
             NoSlaps = config.Bind(health, "No slaps (god mode)", false, new ConfigDescription(
                 "Zombie hits do nothing at all.", null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 99 }));
-            Button(config, health, "Take a slap", "As if a zombie hit you (two without Jugger-Nog and you're down).", () => WithPlayer(p => ZombiesSlaps.Hit(p, true)), button, 2);
-            Button(config, health, "Clear slaps", "Back to full, as the regen does.", ZombiesSlaps.Clear, button, 3);
+            ZombiesSlaps.Bind(config, health);
+            Button(config, health, "Take a slap", "As if a zombie hit you (this round's damage).", () => WithPlayer(p => ZombiesSlaps.Hit(p, true)), button, 2);
+            Button(config, health, "Clear slaps", "Back to full health, as the regen does.", ZombiesSlaps.Clear, button, 3);
             Button(config, health, "Go down", "Down now: the last stand (prone crawl, last stand gun, bleeding out).", () => WithPlayer(ZombiesSlaps.DownNow), button, 4);
             Button(config, health, "Revive me now", "Up again from down, as a teammate's revive.", () => WithPlayer(p => ZombiesDowned.Revive(p, "F12")), button, 5);
             Button(config, health, "Bleed out now", "The bleed-out ends now (with no teammates up: game over, the raid ends).", () => WithPlayer(ZombiesDowned.BleedOut), button, 6);
@@ -67,8 +68,15 @@ namespace KennerZombies
                 "Players can't vault or climb over things.", null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 97 }));
             WhatsThisKey = config.Bind(rules, "Ctrl+I names what you look at", true, new ConfigDescription(
                 "In any raid: Ctrl+I writes the three meshes in your aim (scene, path, LOD level) to the log.", null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 96 }));
-            Detailed = config.Bind(rules, "Detailed log", true, new ConfigDescription(
+            // Off in release builds: ReleaseMenu hides this entry and puts it back to its default, so players' logs
+            // were getting every [debug] line (spawns, hits, points) and the 5 s [profile] report
+            Detailed = config.Bind(rules, "Detailed log", DetailedDefault, new ConfigDescription(
                 "Writes every slap, points change and ammo top-up to the log.", null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 95 }));
+            // Its own switch, off (user, 2026-11-29: "as long as it is fixed and not piling up the log"): the 5 s frame
+            // report and the timing of every Kennerz mod's Updates (ZombiesFrameTrace) cost frame time and log lines
+            FrameReport = config.Bind(rules, "Frame timing report", false, new ConfigDescription(
+                "Every 5 s the log gets the frame rate, the slow frames and what took the time in them (every Kennerz mod's code is timed while it's on, " +
+                "patched in the first match it's on in). For hunting stutters; leave off otherwise.", null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 94 }));
 
             const string points = "14. Debug: points and stats";
             Button(config, points, "Give 1000 points", "Adds 1000 points (with the pop-up).", () => ZombiesMatch.AddPoints(1000), button, 1);
@@ -97,6 +105,20 @@ namespace KennerZombies
             Button(config, machines, "Pack-a-Punch the gun in my hands", "The gun in your hands upgraded at once, reserve filled (no machine).",
                 () => WithPlayer(p => { if (p.HandsController?.Item is EFT.InventoryLogic.Weapon w) { ZombiesPaP.Infuse(w); ZombiesAmmo.FillGun(w); } }), button, 4);
         }
+
+#if RELEASE
+        private const bool DetailedDefault = false;
+#else
+        private const bool DetailedDefault = true;
+#endif
+
+        /// <summary>"Detailed log" is on (dev builds by default; off in release).</summary>
+        public static bool On => Detailed != null && Detailed.Value;
+
+        public static ConfigEntry<bool> FrameReport;
+
+        /// <summary>"Frame timing report" is on (off by default).</summary>
+        public static bool FrameReportOn => FrameReport != null && FrameReport.Value;
 
         /// <summary>Written when "Detailed log" is on.</summary>
         public static void Log(string text)

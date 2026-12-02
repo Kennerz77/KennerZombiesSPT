@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -314,6 +314,9 @@ namespace KennerZombies
                 {
                     StartSpin(buyer.ProfileId);
                     _paidPoints = price;
+                    ZombiesStats.Mine.BoxSpins++;
+                    if (ZombiesPowerUps.FireSaleOn)
+                        ZombiesStats.Mine.FireSaleSpins++;
                 }
                 return;
             }
@@ -424,11 +427,20 @@ namespace KennerZombies
             // No teddy during a fire sale , and never from a fire sale's extra box
             if (FireSaleExtra || ZombiesPowerUps.FireSaleOn)
                 return false;
+            // A map with one box spot: nowhere to move to, so no teddy (user, 2026-11-28: "if there is one box location on a
+            // map it cant get teddy bear")
+            if (MatchBoxSpots.Current != null && MatchBoxSpots.Current.Count <= 1)
+                return false;
             if (ForceTeddy)
             {
                 ForceTeddy = false;
                 return true;
             }
+            // The cheat menu's teddy setting (ZombiesCheats): never, or on every spin
+            if (CheatTeddy == 1)
+                return false;
+            if (CheatTeddy == 2)
+                return true;
             int n = _usesHere;
             float roll = (float)Dice.NextDouble();
             bool teddy = n < 4 ? false
@@ -558,10 +570,16 @@ namespace KennerZombies
         /// <summary>A new match: nothing had yet.</summary>
         public static void NewMatch() => Had.Clear();
 
+        // The cheat menu's box odds (ZombiesCheats): teddy 0 normal / 1 never / 2 every spin; a wonder weapon's weight
+        // (below 0: the normal one); the pity rule off
+        internal static int CheatTeddy;
+        internal static float CheatWonderWeight = -1f;
+        internal static bool CheatNoPity;
+
         private static float Repeat(BoxGuns.Model m)
         {
             string tpl = BoxGuns.Template(m.Gun);
-            if (tpl == null || Had.Count == 0)
+            if (CheatNoPity || tpl == null || Had.Count == 0)
                 return 1f;
             if (Had[Had.Count - 1] == tpl)
                 return LastAgain;
@@ -599,7 +617,7 @@ namespace KennerZombies
         // How likely a gun is to be the one the spin stops on, against 1 for an ordinary gun
         private const float WonderWeight = 1f; // every gun an equal chance (the user, 2026-11-07; was 0.5)
 
-        private static float Weight(BoxGuns.Model m) => m.Gun.Role == "box_wonder" ? WonderWeight : 1f;
+        private static float Weight(BoxGuns.Model m) => m.Gun.Role == "box_wonder" ? (CheatWonderWeight >= 0f ? CheatWonderWeight : WonderWeight) : 1f;
 
         /// <summary>The weapon templates the player has in their weapon slots (and in their hands).</summary>
         private static HashSet<string> CarriedTemplates()

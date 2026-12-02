@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using Comfort.Common;
 using EFT;
@@ -20,9 +21,74 @@ namespace KennerZombies
         public const string M67 = "58d3db5386f77426186285a0";
         /// <summary>The wall buy's What for grenades (in the editor's wall buy list).</summary>
         public const string WallId = "m67_grenades";
-        public const int Start = 2, PerRound = 2, Most = 4;
+        public const int Start = 2, PerRound = 2;
+
+        /// <summary>Grenades carried at most: 4, PHD Flopper's Demolitionist one more.</summary>
+        public static int Most => 4 + ZombiesPerkTree.ExtraGrenades;
         /// <summary>the original's fuse: 5 s from the pin coming out (held in the hand it cooks; ZombiesQuickGrenade).</summary>
         public const float FuseSeconds = 5f;
+
+        /// <summary>A flashbang's fuse from leaving the hand (it never cooks).</summary>
+        public const float FlashFuse = 2f;
+
+        /// <summary>A Semtex's (and a Widow's grenade's) fuse from the hand, and what's left once it sticks (user, 2026-11-26: "the fuse time was so long").</summary>
+        public const float SemtexFuse = 3f, SemtexStuck = 1.5f;
+
+        // The last Semtex blasts (where, when): their damage is cut (ZombiesHealth.BoDamage)
+        private static readonly List<(Vector3 at, float time, float k)> SemtexBlasts = new List<(Vector3, float, float)>();
+
+        /// <summary>A Semtex (or Widow's grenade: <paramref name="widow"/>) went off here: its blast's damage is cut.</summary>
+        public static void SemtexBlew(Vector3 at, bool widow = false)
+        {
+            SemtexBlasts.RemoveAll(b => Time.time - b.time > 1f);
+            SemtexBlasts.Add((at, Time.time, widow ? WidowDamage : SemtexDamage));
+        }
+
+        /// <summary>The damage share of a sticky grenade's blast that hit here just now (within 10 m, the last half second), or 1.</summary>
+        public static float StickyShare(Vector3 hitPoint)
+        {
+            foreach (var b in SemtexBlasts)
+                if (Time.time - b.time < 0.5f && (b.at - hitPoint).sqrMagnitude < 100f)
+                    return b.k;
+            return 1f;
+        }
+
+        /// <summary>A Semtex's blast against a frag's (user, 2026-11-26: "weaker than m67s since they ... stick").</summary>
+        public const float SemtexDamage = 0.6f;
+
+        /// <summary>A Widow's grenade's blast (user, 2026-11-30: "widows wine nades can do a bit more dmg from the explosion").</summary>
+        public const float WidowDamage = 0.85f;
+
+        public static float FuseLeft(Grenade g) => g?.WeaponSource == null ? 0f : g.WeaponSource.GetExplDelay - TimeSpent(g);
+
+        public static void SetFuseLeft(Grenade g, float left)
+        {
+            if (g?.WeaponSource != null)
+                TimeSpent(g) = Mathf.Max(0f, g.WeaponSource.GetExplDelay - left);
+        }
+
+        /// <summary>A thrown M67 that's its thrower's flashbang (not a Widow's grenade, which wins).</summary>
+        public static bool IsFlash(Grenade g) =>
+            g?.WeaponSource != null && g.WeaponSource.TemplateId.ToString() == M67 && !ZombiesWidow.IsWidow(g)
+            && ZombiesLethal.Of(g.ProfileId) == ZombiesLethal.Kind.Flash;
+
+        /// <summary>The picture a thrown grenade shows (the indicator): Widow's, the flashbang's, or the M67's.</summary>
+        public static Texture2D PictureOf(Grenade g)
+        {
+            // Widow's grenade and Semtex: the same sticky grenade (user, 2026-11-30: "indicator for widows wine grenade should
+            // be the semtex one we have")
+            if (g != null && ZombiesWidow.IsWidow(g) && WidowPicture != null)
+                return WidowPicture;
+            if (g != null && g.WeaponSource?.TemplateId.ToString() == M67 && ZombiesLethal.Of(g.ProfileId) == ZombiesLethal.Kind.Semtex && SemtexPicture != null)
+                return SemtexPicture;
+            if (IsFlash(g))
+            {
+                if (_flashPicture == null && !_flashIconLoading)
+                    ZombiesPlugin.Instance.StartCoroutine(MakeIcons(ZombiesLethal.FlashTpl, true));
+                return _flashPicture ?? _picture;
+            }
+            return _picture;
+        }
 
         private static bool _patched;
         private static bool _iconLoading;
@@ -58,8 +124,11 @@ namespace KennerZombies
             {
                 if (!ZombiesMatch.Active || __instance?.WeaponSource == null)
                     return;
-                // Frag grenades only (by their template's own count: the item's reads 0 here); flashes and smokes do nothing
-                if (!(__instance.WeaponSource.Template is ThrowWeapTemplate template) || template.FragmentsCount <= 0)
+                // Frag grenades only (by their template's own count: the item's reads 0 here); flashes and smokes do nothing.
+                // A flashbang and a Widow's grenade are M67s underneath: never this blast (the flashbang did a frag's damage
+                // instead of stunning: user, 2026-11-27; the Widow's has its own light blast)
+                if (!(__instance.WeaponSource.Template is ThrowWeapTemplate template) || template.FragmentsCount <= 0
+                    || IsFlash(__instance) || ZombiesWidow.IsWidow(__instance))
                     return;
                 GameWorld world = Singleton<GameWorld>.Instance;
                 Player me = world?.MainPlayer;
@@ -68,9 +137,18 @@ namespace KennerZombies
                 IObserverToPlayerBridge thrower = world.GetAlivePlayerBridgeByProfileID(me.ProfileId);
                 Vector3 at = __instance.transform.position + Vector3.up * 0.3f;
                 // The monkey's blast reaches half as far again (it's meant to take the crowd round it)
-                float radius = ZombiesHealth.GrenadeRadius * (ZombiesMonkey.Is(__instance.WeaponSource) ? 1.5f : 1f);
+                bool monkey = ZombiesMonkey.Is(__instance.WeaponSource);
+                float radius = ZombiesHealth.GrenadeRadius * (monkey ? 1.5f : 1f) * ZombiesPerkTree.BlastReach;
                 int hit = 0;
-                foreach (Player zombie in world.AllAlivePlayersList.Where(p => ZombiesTeam.IsZombie(p)).ToList())
+                // The monkey draws the whole horde onto itself, so its blast took every zombie at once (round 55, user
+                // 2026-11-27: "it should do some damage kill maybe a few but not all ... make some crawlers"). Past the
+                // rounds where a grenade kills outright anyway, only the few nearest it die; the rest are hurt (at most
+                // three quarters of a fresh zombie, less further out), and the blast's survivors may lose their legs
+                int monkeyKills = monkey ? Random.Range(2, 5) : int.MaxValue;
+                float full = ZombiesHealth.Full;
+                var targets = world.AllAlivePlayersList.Where(p => ZombiesTeam.IsZombie(p)).ToList()
+                    .OrderBy(p => Vector3.Distance(at, p.Transform.position)).ToList();
+                foreach (Player zombie in targets)
                 {
                     if (zombie.HealthController == null || !zombie.HealthController.IsAlive)
                         continue;
@@ -79,6 +157,16 @@ namespace KennerZombies
                     if (d > radius || Physics.Linecast(at, chest, LayersMaskController.HighPolyWithTerrainMask, QueryTriggerInteraction.Ignore))
                         continue;
                     float bo = Mathf.Lerp(ZombiesHealth.GrenadeNear, ZombiesHealth.GrenadeFar, Mathf.InverseLerp(1f, radius, d));
+                    if (monkey)
+                    {
+                        if (monkeyKills > 0)
+                        {
+                            monkeyKills--;
+                            bo = Mathf.Max(bo, full * 1.1f);
+                        }
+                        else
+                            bo = Mathf.Min(bo, full * Mathf.Lerp(0.75f, 0.2f, Mathf.InverseLerp(1f, radius, d)));
+                    }
                     var info = new DamageInfo
                     {
                         DamageType = EDamageType.Explosion,
@@ -145,6 +233,24 @@ namespace KennerZombies
             if (__instance.WeaponSource.TemplateId.ToString() != M67)
                 return;
             ZombiesGrenadeIndicator.Thrown(__instance);
+            // A Widow's grenade looks like the original's (its Semtex)
+            ZombiesWidow.Dress(__instance);
+            // A flashbang (Utility's Lights Out): 2 s after it leaves the hand, never cooked (user, 2026-11-26)
+            if (IsFlash(__instance))
+            {
+                if (mine)
+                    ZombiesQuickGrenade.TakeCooked();
+                TimeSpent(__instance) = Mathf.Max(0f, __instance.WeaponSource.GetExplDelay - FlashFuse);
+                return;
+            }
+            // A Semtex or a Widow's grenade: its own short fuse, never cooked; shorter again once it sticks (ZombiesWidow)
+            if (ZombiesWidow.IsWidow(__instance) || ZombiesLethal.Of(thrower) == ZombiesLethal.Kind.Semtex)
+            {
+                if (mine)
+                    ZombiesQuickGrenade.TakeCooked();
+                TimeSpent(__instance) = Mathf.Max(0f, __instance.WeaponSource.GetExplDelay - SemtexFuse);
+                return;
+            }
             // What's left of the 5 s: all of it from a tap, less what it cooked in the hand (thrown on 4: it goes off a
             // second after leaving the hand)
             // Fika: every game runs its own copy of a throw, the host's included; the thrower sends how long it was
@@ -246,12 +352,72 @@ namespace KennerZombies
             ZombiesDebug.Log($"grenades: +{given} = {Count(player)}");
         }
 
-        /// <summary>A new round: 2 more, up to 4.</summary>
+        /// <summary>
+        /// The M67's models loaded on every game at match start, so a teammate's grenade can be added here (and its
+        /// quick throw shown) the moment it arrives: they used to arrive only after their models had loaded, and a throw
+        /// in that gap gave Fika's "Could not find item" on the others (ZombiesNet.AddWhenLoaded).
+        /// </summary>
+        public static void Preload()
+        {
+            Item sample = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), M67, null);
+            if (sample != null)
+                ZombiesPlugin.Instance.StartCoroutine(ZombiesItems.LoadModels(sample));
+        }
+
+        /// <summary>
+        /// A new round: 2 more, up to 4. With Widow's Wine: up to 2 Widow's grenades only (more come only from Widow's
+        /// Kisses: user, 2026-11-26)
+        /// </summary>
         public static void NewRound()
         {
             Player me = Singleton<GameWorld>.Instance?.MainPlayer;
-            if (me != null && ZombiesDowned.Mine == ZombiesDowned.State.Up)
+            if (me == null || ZombiesDowned.Mine != ZombiesDowned.State.Up)
+                return;
+            if (ZombiesPerks.Has("widow"))
+                FillTo(me, Mathf.Max(Count(me), WidowPerRound));
+            else
                 FillTo(me, Mathf.Min(Most, Count(me) + PerRound));
+        }
+
+        private static int WidowPerRound => ZombiesPerkTree.WidowPerRound;
+        private static Texture2D _widowPicture;
+        private static bool _widowLooked;
+
+        /// <summary>
+        /// Widow's Wine's grenade icon: BO3's sticky grenade (data\hud\ww_grenade.png, hud_icon_sticky_grenade), or null.
+        /// The Semtex shares it (user, 2026-11-30, later: "the semtex and widows can share the same icon and model").
+        /// </summary>
+        public static Texture2D WidowPicture
+        {
+            get
+            {
+                if (!_widowLooked)
+                {
+                    _widowLooked = true;
+                    _widowPicture = HudPicture("ww_grenade.png");
+                }
+                return _widowPicture;
+            }
+        }
+
+        /// <summary>The Semtex's icon: Widow's Wine's sticky grenade (one icon for both).</summary>
+        public static Texture2D SemtexPicture
+        {
+            get
+            {
+                // One icon and one model for the Semtex and Widow's grenade (user, 2026-11-30: "the semtex and widows can
+                // share the same icon and model"); zm_semtex_icon.png is no longer used
+                return WidowPicture;
+            }
+        }
+
+        private static Texture2D HudPicture(string name)
+        {
+            string file = System.IO.Path.Combine(ZombiesPlugin.Dir, "hud", name);
+            if (!System.IO.File.Exists(file))
+                return null;
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            return t.LoadImage(System.IO.File.ReadAllBytes(file)) ? t : null;
         }
 
         // ---------- Their icons ----------
@@ -265,22 +431,31 @@ namespace KennerZombies
             if (_picture == null || _outline == null)
             {
                 if (!_iconLoading)
-                    ZombiesPlugin.Instance.StartCoroutine(MakeIcons());
+                    ZombiesPlugin.Instance.StartCoroutine(MakeIcons(M67, false));
                 return;
             }
             HudCounts(player);
             int n = _hudGrenades;
-            float h = 46f * s, w = h * _picture.width / Mathf.Max(1f, _picture.height), gap = 3f * s;
+            // With Widow's Wine they're the original's Widow's Wine grenades: its sticky grenade icon (user, 2026-11-26);
+            // else the Utility pick's: Semtex the same sticky icon, the flashbang its own
+            ZombiesLethal.Kind kind = ZombiesLethal.Mine;
+            Texture2D sticky = ZombiesPerks.Has("widow") ? WidowPicture : kind == ZombiesLethal.Kind.Semtex ? SemtexPicture : null;
+            bool widow = sticky != null;
+            bool flash = !widow && kind == ZombiesLethal.Kind.Flash && _flashPicture != null;
+            if (!widow && kind == ZombiesLethal.Kind.Flash && _flashPicture == null && !_flashIconLoading)
+                ZombiesPlugin.Instance.StartCoroutine(MakeIcons(ZombiesLethal.FlashTpl, true));
+            Texture2D picture = widow ? sticky : flash ? _flashPicture : _picture, outline = widow ? sticky : flash ? _flashOutline : _outline;
+            float h = 46f * s, w = widow ? h : h * picture.width / Mathf.Max(1f, picture.height), gap = 3f * s;
             Color before = GUI.color;
             for (int i = 0; i < Most; i++)
             {
                 // Filled from the count outwards
                 var r = new Rect(right - (i + 1) * (w + gap), bottom - h, w, h);
                 bool full = i < n;
-                GUI.color = new Color(0f, 0f, 0f, full ? 0.6f : 0.35f);
-                GUI.DrawTexture(new Rect(r.x + 2f * s, r.y + 2f * s, r.width, r.height), full ? _picture : _outline);
-                GUI.color = full ? Color.white : new Color(1f, 1f, 1f, 0.55f);
-                GUI.DrawTexture(r, full ? _picture : _outline);
+                GUI.color = new Color(0f, 0f, 0f, full ? 0.6f : widow ? 0.15f : 0.35f);
+                GUI.DrawTexture(new Rect(r.x + 2f * s, r.y + 2f * s, r.width, r.height), full ? picture : outline);
+                GUI.color = full ? Color.white : new Color(1f, 1f, 1f, widow ? 0.2f : 0.55f);
+                GUI.DrawTexture(r, full ? picture : outline);
             }
             // The tactical (Cymbal Monkeys) left of the grenades: its three slots, each the monkey's picture or outline
             // Kept once you've had them this life, an outline for each one thrown 
@@ -407,10 +582,16 @@ namespace KennerZombies
         public static Texture2D Picture => _picture;
 
         // The M67's own model, side on: its picture (textured, unlit) and its outline
-        private static IEnumerator MakeIcons()
+        private static Texture2D _flashPicture, _flashOutline;
+        private static bool _flashIconLoading;
+
+        private static IEnumerator MakeIcons(string tpl, bool flash)
         {
-            _iconLoading = true;
-            Item nade = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), M67, null);
+            if (flash)
+                _flashIconLoading = true;
+            else
+                _iconLoading = true;
+            Item nade = Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), tpl, null);
             if (nade == null)
                 yield break;
             GameObject model = null;
@@ -447,8 +628,16 @@ namespace KennerZombies
                         }
                     outline[y * w + x] = new Color32(255, 255, 255, (byte)(any && !all ? 255 : 0));
                 }
-            _picture = Make(w, h, picture);
-            _outline = Make(w, h, outline);
+            if (flash)
+            {
+                _flashPicture = Make(w, h, picture);
+                _flashOutline = Make(w, h, outline);
+            }
+            else
+            {
+                _picture = Make(w, h, picture);
+                _outline = Make(w, h, outline);
+            }
             Object.Destroy(shot);
         }
 

@@ -24,7 +24,7 @@ namespace KennerZombies
     internal static class ZombiesTraverse
     {
         private const string Section = "21. Zombie animations (dev)";
-        public static ConfigEntry<bool> WindowClimb, LedgeDrops, LedgeClimbs;
+        public static ConfigEntry<bool> WindowClimb, LedgeDrops, LedgeClimbs, BoardTears, WindowAttacks;
         public static ConfigEntry<float> Clearance, ClimbSpeed, LedgeClimbSpeed;
 
         // The original's jump-down heights (inches in its names) in metres, as retargeted
@@ -77,9 +77,135 @@ namespace KennerZombies
             ClimbSpeed = config.Bind(Section, "Window climb speed", 1f, new ConfigDescription(
                 "How fast the window climb plays (1 = the original's own speed; lower is slower and smoother).",
                 new AcceptableValueRange<float>(0.5f, 1.5f)));
+            // User, 2026-11-26: the board-tear and window-attack clips from the original (tools/retarget_traversal.py)
+            BoardTears = config.Bind(Section, "Original board tears", true,
+                "Zombies tear the boards off with the original's own grab, hold and pull (off: an arm swing and the board comes off). Crawlers always swing.");
+            WindowAttacks = config.Bind(Section, "Original window attacks", true,
+                "A zombie at a window swings in through it at a player standing just inside, with the original's own attack. Off: the old slap, which reached anyone within 1.3 m.");
         }
 
         public static bool CanClimb => WindowClimb?.Value != false && ZombiesAnim.TraverseReady;
+        public static bool CanTear => BoardTears?.Value != false && ZombiesAnim.TraverseReady && ZombiesAnim.Get("boardtear_aligned_m_1_grab") != null;
+        public static bool CanWindowAttack => WindowAttacks?.Value != false && ZombiesAnim.TraverseReady && ZombiesAnim.Get("win_attack_arm_l_out") != null;
+
+        /// <summary>
+        /// A board torn off the original's way (user, 2026-11-26): the zombie lines up where the original's grab puts its
+        /// hands on the board, then grab (steps up, hands on), hold, pull (the board comes off <paramref name="rip"/>,
+        /// it steps back), played back to back. The clip set is its tear place's (l / m / r across the window) and, of
+        /// its six boards, the one whose hands meet this board's height (our windows aren't the original's size).
+        /// done(false) when it can't run (nothing torn): the caller swings instead.
+        /// </summary>
+        public static IEnumerator Tear(BotOwner z, ZombiesBarricade b, int place, int places, Func<Vector3, Vector3> ground,
+            Action<int> rip, Action<bool> done)
+        {
+            Player body = z?.GetPlayer;
+            if (body == null || b == null)
+            {
+                done(false);
+                yield break;
+            }
+            string side = places >= 3 ? "lmr".Substring(Mathf.Clamp(place, 0, 2), 1) : places == 2 ? (place == 0 ? "l" : "r") : "m";
+            // Facing in through the window (its front, +Z, is the outside); the zombie's right
+            Vector3 fwd = -b.transform.forward;
+            fwd.y = 0f;
+            fwd = fwd.sqrMagnitude > 0.0001f ? fwd.normalized : body.Transform.forward;
+            Vector3 right = Vector3.Cross(Vector3.up, fwd);
+            // Its place across the window: 0.55 m apart, left (its left) to right
+            float across = places <= 1 ? 0f : (place - (places - 1) * 0.5f) * 0.55f;
+            if (!b.ReserveBoard(6f, Vector3.Dot(right, b.transform.right) * across, out int index, out Vector3 grip))
+            {
+                done(false);
+                yield break;
+            }
+            Vector3 here = body.Transform.position;
+            ZombiesAnim.Clip grab = null;
+            float bestOff = float.MaxValue;
+            for (int n = 1; n <= 6; n++)
+            {
+                ZombiesAnim.Clip c = ZombiesAnim.Get($"boardtear_aligned_{side}_{n}_grab");
+                if (c == null || c.ReachTime < 0f || c.Root == null)
+                    continue;
+                float off = Mathf.Abs(c.Reach.y - (grip.y - here.y));
+                if (off < bestOff)
+                {
+                    bestOff = off;
+                    grab = c;
+                }
+            }
+            string stem = grab?.Name.Substring(0, grab.Name.Length - "_grab".Length);
+            ZombiesAnim.Clip hold = stem == null ? null : ZombiesAnim.Get(stem + "_hold");
+            ZombiesAnim.Clip pull = stem == null ? null : ZombiesAnim.Get(stem + "_pull");
+            if (grab == null || hold == null || pull?.Root == null)
+            {
+                done(false);
+                yield break;
+            }
+            // Where it starts so the grab's hands end on the board (along the ground), where the grab ends, and where
+            // the pull takes it back to
+            Vector3 start = ground(grip - right * grab.Reach.x - fwd * grab.Reach.z);
+            // Never up onto what's in the way: the drop from the grip found the sandbags or the barricade itself at a
+            // tall (door-sized) entry, and the zombie tore the boards hanging in the air (user, 2026-11-26)
+            if (start.y > here.y + 0.35f || start.y < here.y - 0.6f)
+                start.y = here.y;
+            Vector4 ge = grab.Root[grab.Root.Length - 1], pe = pull.Root[pull.Root.Length - 1];
+            Vector3 at = start + right * ge.x + fwd * ge.z;
+            Vector3 back = at + right * pe.x + fwd * pe.z;
+            at.y = back.y = start.y;
+            // Into its start spot, turning to face in
+            for (float t = 0f; t < 0.35f; t += Time.deltaTime)
+            {
+                if (body == null || !body.HealthController.IsAlive || ZombiesShock.Stopped(z))
+                {
+                    done(false);
+                    yield break;
+                }
+                body.Teleport(Vector3.Lerp(here, start, Mathf.SmoothStep(0f, 1f, t / 0.35f)), false);
+                ZombiesRounds.Face(z, start + fwd * 3f + Vector3.up * 1.2f);
+                yield return null;
+            }
+            bool ok = false;
+            yield return Play(z, body, grab.Name, start, at, r => ok = r, face: fwd, blendOut: false, settle: false);
+            if (!ok || ZombiesShock.Stopped(z))
+            {
+                done(ok);
+                yield break;
+            }
+            yield return Play(z, body, hold.Name, at, at, r => ok = r, face: fwd, blendIn: false, blendOut: false, settle: false);
+            if (!ok || ZombiesShock.Stopped(z))
+            {
+                done(ok);
+                yield break;
+            }
+            yield return Play(z, body, pull.Name, at, back, r => ok = r, face: fwd, blendIn: false,
+                eventAt: pull.Length * 0.3f, onEvent: () => rip(index));
+            ZombiesDebug.Log($"[ai] zombie tore board {index + 1} with {stem} (hands {bestOff:0.00} m off its height)");
+            done(true);
+        }
+
+        /// <summary>
+        /// The original's reach-through attack at a window (user, 2026-11-26): one of its two arm swings, in place, facing
+        /// <paramref name="target"/>; at the swing's furthest reach <paramref name="hit"/> runs if <paramref name="lands"/>
+        /// still says yes. done(false) when it can't run.
+        /// </summary>
+        public static IEnumerator WindowAttack(BotOwner z, Vector3 target, Func<bool> lands, Action hit, Action<bool> done)
+        {
+            Player body = z?.GetPlayer;
+            ZombiesAnim.Clip c = ZombiesAnim.Get(UnityEngine.Random.value < 0.5f ? "win_attack_arm_l_out" : "win_attack_arm_r_out");
+            if (body == null || c == null || c.ReachTime < 0f)
+            {
+                done(false);
+                yield break;
+            }
+            Vector3 here = body.Transform.position;
+            bool ok = false;
+            yield return Play(z, body, c.Name, here, here, r => ok = r, face: target - here, eventAt: c.ReachTime,
+                onEvent: () =>
+                {
+                    if (lands())
+                        hit();
+                });
+            done(ok);
+        }
         public static bool CanDrop => LedgeDrops?.Value != false && ZombiesAnim.TraverseReady;
         public static bool CanJumpUp => LedgeClimbs?.Value != false && ZombiesAnim.TraverseReady;
 
@@ -196,20 +322,27 @@ namespace KennerZombies
         // travel stretched to the real distance and its fall to the real drop, facing the way it goes. With an edge (a
         // jump-up): the clip's climb (its root at half the rise) put just off the real edge, the travel before and after
         // stretched to fit on each side of it.
+        // face: which way the body looks (else along from -> to); blendIn / blendOut off for clips played back to back;
+        // settle off for all but the last of those (the mover re-linked between them shifted the body); onEvent runs once
+        // the clip is eventAt seconds in (a board coming off in the pull)
         private static IEnumerator Play(BotOwner z, Player body, string name, Vector3 from, Vector3 to, Action<bool> done,
-            float sill = 0f, float speed = 1f, Vector3? edge = null)
+            float sill = 0f, float speed = 1f, Vector3? edge = null, Vector3? face = null, bool blendIn = true, bool blendOut = true,
+            bool settle = true, float eventAt = -1f, Action onEvent = null)
         {
-            ZombiesAnim.Clip c = ZombiesAnim.PlayTraverse(body, name, sill, speed);
+            ZombiesAnim.Clip c = ZombiesAnim.PlayTraverse(body, name, sill, speed, blendIn, blendOut);
             if (c == null)
             {
                 done(false);
                 yield break;
             }
             if (ZombiesNet.Online)
-                ZombiesNet.Traverse(body.ProfileId, name, sill, speed);
+                ZombiesNet.Traverse(body.ProfileId, name, sill, speed, blendIn, blendOut);
             Vector4 end = c.Root[c.Root.Length - 1];
             Vector3 flat = new Vector3(to.x - from.x, 0f, to.z - from.z);
-            Vector3 facing = flat.sqrMagnitude > 0.0001f ? flat.normalized : body.Transform.forward;
+            Vector3 facing = face.HasValue && new Vector3(face.Value.x, 0f, face.Value.z).sqrMagnitude > 0.0001f
+                ? new Vector3(face.Value.x, 0f, face.Value.z).normalized
+                : flat.sqrMagnitude > 0.0001f ? flat.normalized : body.Transform.forward;
+            bool evented = onEvent == null;
             // The climb's spot: the clip's travel when it's half way up, and the real one just off the edge
             float clipKnee = -1f;
             Vector3 knee = Vector3.zero;
@@ -241,6 +374,31 @@ namespace KennerZombies
                     done(false);
                     yield break;
                 }
+                // Shocked mid-climb or mid-drop (the Wunderwaffe): its tesla clip has taken over the pose, so the body
+                // stops moving along this one and is set down on the floor under it (it walked on, shocked, before)
+                if (ZombiesShock.Stopped(z))
+                {
+                    Vector3 here = body.Transform.position;
+                    if (Physics.Raycast(here + Vector3.up * 0.5f, Vector3.down, out RaycastHit floor, 12f,
+                            LayerMask.GetMask("HighPolyCollider", "LowPolyCollider", "Terrain", "Default"), QueryTriggerInteraction.Ignore))
+                        here = floor.point;
+                    Settle(z, body, here);
+                    ZombiesDebug.Log($"[ai] zombie shocked during {name}: stopped at {here}");
+                    done(true);
+                    yield break;
+                }
+                if (!evented && t >= eventAt)
+                {
+                    evented = true;
+                    try
+                    {
+                        onEvent();
+                    }
+                    catch (Exception e)
+                    {
+                        ZombiesDebug.Log($"[ai] {name} event failed: {e.Message}");
+                    }
+                }
                 Vector4 r = ZombiesAnim.RootAt(c, t);
                 float across = Mathf.Abs(end.z) > 0.05f ? Mathf.Clamp01(r.z / end.z) : t / c.Length;
                 // Its fall: the clip's own drop (the stumble is in the pose), or along with the travel when it has none
@@ -256,32 +414,53 @@ namespace KennerZombies
                 ZombiesRounds.Face(z, at + facing * 3f + Vector3.up * 1.2f);
                 yield return null;
             }
-            if (body != null && body.HealthController.IsAlive)
+            if (!evented && body != null && body.HealthController.IsAlive)
             {
-                // Through the bot's own mover: it lets the move stand and links the bot to the navmesh where it landed. A
-                // plain teleport left the mover's last linked spot up on the ledge, and with a path to follow it put the
-                // zombie straight back there (user, 2026-11-17: "once a zombie drops it teleports them right back up")
                 try
                 {
-                    if (z?.Mover != null)
-                    {
-                        // The mover takes the height of its last good link for a second after it (still the bridge
-                        // above, 6 m up and under a metre aside): re-linked there, the zombie went straight back up
-                        // (user, 2026-11-17, after the first fix). Its last good link is where it landed now
-                        z.Mover._lastGoodCastPoint = to;
-                        z.Mover._lastGoodCastPointTime = Time.time;
-                        z.Mover.Teleport(to);
-                        z.Mover.SetPlayerToNavMesh(to);
-                    }
-                    else
-                        body.Teleport(to, false);
+                    onEvent();
                 }
-                catch
+                catch (Exception e)
                 {
-                    body.Teleport(to, false);
+                    ZombiesDebug.Log($"[ai] {name} event failed: {e.Message}");
                 }
             }
+            if (body != null && body.HealthController.IsAlive)
+            {
+                if (settle)
+                    Settle(z, body, to);
+                else
+                    body.Teleport(to, false);
+            }
             done(true);
+        }
+
+        /// <summary>
+        /// Puts the body down at a spot through the bot's own mover: it lets the move stand and links the bot to the
+        /// navmesh there. A plain teleport left the mover's last linked spot up on the ledge, and with a path to follow
+        /// it put the zombie straight back there (user, 2026-11-17: "once a zombie drops it teleports them right back up").
+        /// </summary>
+        private static void Settle(BotOwner z, Player body, Vector3 to)
+        {
+            try
+            {
+                if (z?.Mover != null)
+                {
+                    // The mover takes the height of its last good link for a second after it (still the bridge
+                    // above, 6 m up and under a metre aside): re-linked there, the zombie went straight back up
+                    // (user, 2026-11-17, after the first fix). Its last good link is where it landed now
+                    z.Mover._lastGoodCastPoint = to;
+                    z.Mover._lastGoodCastPointTime = Time.time;
+                    z.Mover.Teleport(to);
+                    z.Mover.SetPlayerToNavMesh(to);
+                }
+                else
+                    body.Teleport(to, false);
+            }
+            catch
+            {
+                body.Teleport(to, false);
+            }
         }
 
         /// <summary>
@@ -313,7 +492,7 @@ namespace KennerZombies
         }
 
         /// <summary>The host said this zombie is climbing or dropping now: the pose here (its moves come from the network).</summary>
-        public static void PlayRemote(string profileId, string clip, float sill, float speed)
+        public static void PlayRemote(string profileId, string clip, float sill, float speed, bool blendIn = true, bool blendOut = true)
         {
             GameWorld world = Comfort.Common.Singleton<GameWorld>.Instance;
             if (world == null || string.IsNullOrEmpty(profileId))
@@ -321,7 +500,7 @@ namespace KennerZombies
             foreach (Player p in world.AllAlivePlayersList)
                 if (p != null && p.ProfileId == profileId)
                 {
-                    ZombiesAnim.PlayTraverse(p, clip, sill, speed);
+                    ZombiesAnim.PlayTraverse(p, clip, sill, speed, blendIn, blendOut);
                     return;
                 }
         }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -95,6 +95,9 @@ namespace KennerZombies
         /// <summary>The power switch has been thrown this match (perks, Pack-a-Punch and the exfil need it).</summary>
         public static bool PowerIsOn { get; private set; }
 
+        /// <summary>This match's map has no power switch: everything's powered from the start.</summary>
+        public static bool AlwaysPowered => Instance?._map != null && Instance._map.AlwaysPowered;
+
         public static void PowerOn()
         {
             if (PowerIsOn)
@@ -115,6 +118,7 @@ namespace KennerZombies
         /// <summary>Back in after a drop: the points the host last saw (no pop, no stats).</summary>
         /// <summary>This player's own spawn spot this match (where a bled-out player comes back).</summary>
         public static Vector3? StartSpot => Instance?._startPos;
+        public static float? StartYaw => Instance?._startYaw;
 
         public static void RestorePoints(int points)
         {
@@ -140,7 +144,11 @@ namespace KennerZombies
             ZombiesDebug.Log($"points +{amount} = {Points}");
             ZombiesNet.Points(Points);
             if (amount > 0 && Active)
+            {
                 ZombiesStats.Mine.Earned += amount;
+                if (ZombiesPowerUps.DoublePoints)
+                    ZombiesStats.Mine.DoubleEarned += amount;
+            }
             ScoresHud.PopPoints(amount);
         }
 
@@ -293,8 +301,13 @@ namespace KennerZombies
 
         public static bool Active => Instance != null && Instance._location != null && ZombiesMaps.Is(Instance._location);
 
+        /// <summary>When a zombies match was last on (realtimeSinceStartup; ZombiesNotices keeps EFT's pop-ups off after it).</summary>
+        public static float LastActiveAt { get; private set; } = -1000f;
+
         private void Update()
         {
+            if (Active)
+                LastActiveAt = Time.realtimeSinceStartup;
             // A Fika headless has no player of its own in the raid (Fika never makes one): its match builds once the
             // raid's world is up
             bool inWorld = Singleton<GameWorld>.Instantiated && !ZombiesPlugin.InHideout
@@ -315,6 +328,10 @@ namespace KennerZombies
             {
                 _location = location;
                 _teleportPending = true;
+                // The match file first: anything that goes wrong building it is in there (the headless left no file at all
+                // for a One Room match that never built, 2026-11-29)
+                if (ZombiesMaps.Is(location))
+                    Step("ZombiesTrace.MatchStarted", () => ZombiesTrace.MatchStarted(location));
                 // The host's wonder weapon picks, taken now (before the box makes its guns)
                 try
                 {
@@ -325,7 +342,7 @@ namespace KennerZombies
                 {
                     ZombiesPlugin.Log.LogWarning($"Wonder weapons: picks not taken ({e.Message})");
                 }
-                Build();
+                Step("Build", Build);
                 _teleportPending = false;
                 if (ZombiesMaps.Is(location))
                 {
@@ -341,17 +358,22 @@ namespace KennerZombies
                     Step("ZombiesRules.PatchNoChecks", () => ZombiesRules.PatchNoChecks(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesGuns.Patch", () => ZombiesGuns.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesPerks.Patch", () => ZombiesPerks.Patch(ZombiesPlugin.HarmonyInstance));
+                    Step("ZombiesPerkTree.Patch", () => ZombiesPerkTree.PatchOnce(ZombiesPlugin.HarmonyInstance));
+                    Step("ZombiesPerkTree.Listen", () => ZombiesPerkTree.Listen());
                     Step("ZombiesReload.Patch", () => ZombiesReload.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesOnlyOurs.Patch", () => ZombiesOnlyOurs.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesZombieVox.Patch", () => ZombiesZombieVox.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesAchievements.Patch", () => ZombiesAchievements.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesRounds.PatchPace", () => ZombiesRounds.PatchPace(ZombiesPlugin.HarmonyInstance));
+                    Step("ZombiesRounds.PatchKicks", () => ZombiesRounds.PatchKicks(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesVault.Patch", () => ZombiesVault.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesGrenades.Patch", () => ZombiesGrenades.Patch(ZombiesPlugin.HarmonyInstance));
+                    Step("ZombiesGrenades.Preload", () => ZombiesGrenades.Preload());
                     Step("ZombiesWidow.Patch", () => ZombiesWidow.Patch(ZombiesPlugin.HarmonyInstance));
                     Step("ZombiesPowerUps.Start", () => ZombiesPowerUps.Start());
                     Step("ZombiesSeenCheck.Clear", () => ZombiesSeenCheck.Clear());
                     Step("ZombiesPerks.Reset", () => ZombiesPerks.Reset());
+                    Step("ZombiesPerkTree.Reset", () => ZombiesPerkTree.Reset());
                     Step("ZombiesDecals.Restore", () => ZombiesDecals.Restore(location));
                     Step("ZombiesGround.Apply", () => ZombiesGround.Apply());
                     _loadoutGiven = false;
@@ -362,17 +384,16 @@ namespace KennerZombies
                     ZombiesLoadout.Progress = 0.1f;
                     ZombiesLoadout.Stage = "Building the map";
                     _shownProgress = 0f;
-                    LoadLore(location);
-                    ZombiesTips.Begin(location);
-                    ZombiesLoadingMusic.Begin(location);
-                    ZombiesLogo.Restore();
-                    ZombiesTrace.MatchStarted(location);
+                    Step("LoadLore", () => LoadLore(location));
+                    Step("ZombiesTips.Begin", () => ZombiesTips.Begin(location));
+                    Step("ZombiesLoadingMusic.Begin", () => ZombiesLoadingMusic.Begin(location));
+                    Step("ZombiesLogo.Restore", () => ZombiesLogo.Restore());
                     _blackSince = Time.realtimeSinceStartup;
                     _shownSince = _blackSince;
                     LoadedIn = false;
                     _headlessSince = -1f;
-                    ZombiesVox.NewMatch();
-                    ZombiesNet.NewMatch();
+                    Step("ZombiesVox.NewMatch", () => ZombiesVox.NewMatch());
+                    Step("ZombiesNet.NewMatch", () => ZombiesNet.NewMatch());
                     _fadeFrom = -1f;
                 }
             }
@@ -410,6 +431,7 @@ namespace KennerZombies
                     me.RecalculateEquipmentParams();
                     ZombiesInertia.Apply();
                     ZombiesStamina.PatchJump(ZombiesPlugin.HarmonyInstance);
+                    ZombiesStance.Patch(ZombiesPlugin.HarmonyInstance);
                 }
                 ZombiesProfile.Frame();
                 ZombiesProfile.Measure("ZombiesPause.Tick", () => ZombiesPause.Tick());
@@ -417,10 +439,12 @@ namespace KennerZombies
                 ZombiesProfile.Measure("ZombiesControls.Tick", () => ZombiesControls.Tick(me));
                 ZombiesProfile.Measure("ZombiesKnife.Tick", () => ZombiesKnife.Tick(me));
                 ZombiesProfile.Measure("ZombiesPhd.Tick", () => ZombiesPhd.Tick(me));
+                ZombiesProfile.Measure("ZombiesPerkTree.Tick", () => ZombiesPerkTree.Tick(me));
                 ZombiesReload.WatchVanish(me);
                 ZombiesProfile.Measure("ZombiesNoClimbSlide.Tick", () => ZombiesNoClimbSlide.Tick(me));
                 ZombiesVault.Tick();
                 ZombiesProfile.Measure("ZombiesMonkeyHands.Tick", () => ZombiesMonkeyHands.Tick(me));
+                ZombiesProfile.Measure("ZombiesLethalHands.Tick", () => ZombiesLethalHands.Tick(me));
                 ZombiesProfile.Measure("ZombiesMonkeyView.Tick", () => ZombiesMonkeyView.Tick(me));
                 ZombiesProfile.Measure("ZombiesPerks.Tick", () => ZombiesPerks.Tick(me));
                 ZombiesDevFile.Tick();
@@ -455,7 +479,7 @@ namespace KennerZombies
                 // Hitches (the user: "stuttery, like resetting every second"): long frames logged with the time, and
                 // the player's speed, so a frame-time spike shows apart from a movement reset
                 float dt = Time.unscaledDeltaTime;
-                if (dt > 0.05f && Time.unscaledTime > _nextHitchLog)
+                if (dt > 0.05f && Time.unscaledTime > _nextHitchLog && ZombiesDebug.FrameReportOn)
                 {
                     _nextHitchLog = Time.unscaledTime + 0.25f;
                     ZombiesProfile.Measure("ZombiesDebug.Log", () => ZombiesDebug.Log($"hitch {dt * 1000f:0} ms at {Time.unscaledTime:0.00} (speed {me?.MovementContext?.CharacterMovementSpeed:0.##}, smoothed {me?.MovementContext?.SmoothedCharacterMovementSpeed:0.##})"));
@@ -470,6 +494,7 @@ namespace KennerZombies
                 ZombiesProfile.Measure("ZombiesHipfire.Tick", () => ZombiesHipfire.Tick());
                 ZombiesProfile.Measure("ZombiesRules.Tick", () => ZombiesRules.Tick(me));
                 ZombiesProfile.Measure("ZombiesStamina.Tick", () => ZombiesStamina.Tick(me));
+                ZombiesProfile.Measure("ZombiesStance.Tick", () => ZombiesStance.Tick(me));
                 ZombiesProfile.Measure("ZombiesInertia.Tick", () => ZombiesInertia.Tick(me));
                 ZombiesProfile.Measure("ZombiesPower.Tick", () => ZombiesPower.Tick());
                 ZombiesProfile.Measure("ZombiesRounds.Tick", () => ZombiesRounds.Tick());
@@ -507,19 +532,21 @@ namespace KennerZombies
                     ZombiesPlugin.Log.LogInfo($"Zombies match (headless): everyone told to come in ({ZombiesTeam.List().Count} players), round 1 coming");
                 }
             }
-            ZombiesPause.Tick();
-            ZombiesVault.Tick();
-            ZombiesPerks.TickTeamHands();
-            ZombiesRounds.HideAllZombieWeapons();
-            ZombiesTeam.TickPresence();
-            ZombiesNet.TickPending();
-            ZombiesLitter.Tick();
-            ZombiesLitter.TickFresh();
-            ZombiesMonkey.Tick();
-            ZombiesPowerUps.Tick();
-            ZombiesPower.Tick();
-            ZombiesRounds.Tick();
-            ZombiesSlaps.Tick();
+            // Each on its own: one that throws is logged once and the rest still run (a throw before ZombiesRounds.Tick
+            // would have stopped the rounds for good)
+            ZombiesProfile.Measure("headless ZombiesPause.Tick", () => ZombiesPause.Tick());
+            ZombiesProfile.Measure("headless ZombiesVault.Tick", () => ZombiesVault.Tick());
+            ZombiesProfile.Measure("headless ZombiesPerks.TickTeamHands", () => ZombiesPerks.TickTeamHands());
+            ZombiesProfile.Measure("headless ZombiesRounds.HideAllZombieWeapons", () => ZombiesRounds.HideAllZombieWeapons());
+            ZombiesProfile.Measure("headless ZombiesTeam.TickPresence", () => ZombiesTeam.TickPresence());
+            ZombiesProfile.Measure("headless ZombiesNet.TickPending", () => ZombiesNet.TickPending());
+            ZombiesProfile.Measure("headless ZombiesLitter.Tick", () => ZombiesLitter.Tick());
+            ZombiesProfile.Measure("headless ZombiesLitter.TickFresh", () => ZombiesLitter.TickFresh());
+            ZombiesProfile.Measure("headless ZombiesMonkey.Tick", () => ZombiesMonkey.Tick());
+            ZombiesProfile.Measure("headless ZombiesPowerUps.Tick", () => ZombiesPowerUps.Tick());
+            ZombiesProfile.Measure("headless ZombiesPower.Tick", () => ZombiesPower.Tick());
+            ZombiesProfile.Measure("headless ZombiesRounds.Tick", () => ZombiesRounds.Tick());
+            ZombiesProfile.Measure("headless ZombiesSlaps.Tick", () => ZombiesSlaps.Tick());
         }
 
         // Spectating moves the camera after EFT has placed it
@@ -622,7 +649,11 @@ namespace KennerZombies
                 _waitingForPlayers = false;
                 _fadeFrom = now;
                 LoadedIn = true; // the loading music fades out on its own from here
-                ZombiesVox.Say("game_start", 0.8f, 600f);
+                // A map with a power switch, still off: a "no power" opener (user, 2026-12-02), every time; else the plain one
+                if (!AlwaysPowered && !PowerIsOn)
+                    ZombiesVox.SayAfter(1.2f, "game_start_nopower", 1f, 600f);
+                else
+                    ZombiesVox.Say("game_start", 0.8f, 600f);
                 ZombiesSounds.Head("zm_1911_cock", 1f);
                 ZombiesPlugin.Log.LogInfo($"Zombies match: loaded in after {shown:0.0} s of the comic (kit ready: {ZombiesLoadout.Ready})");
             }
@@ -672,6 +703,12 @@ namespace KennerZombies
                 _loadStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold };
                 _stageStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleRight };
             }
+            // EFT's Bender, like the rest of our text (it was IMGUI's default, Arial-like: user's list, 2026-11-26)
+            if (_loadStyle.font == null && ZombiesUi.ImguiFont(true) != null)
+            {
+                _loadStyle.font = ZombiesUi.ImguiFont(true);
+                _stageStyle.font = ZombiesUi.ImguiFont(false);
+            }
             _loadStyle.fontSize = Mathf.RoundToInt(22f * s);
             _stageStyle.fontSize = Mathf.RoundToInt(18f * s);
             _loadStyle.normal.textColor = new Color(1f, 1f, 1f, alpha);
@@ -718,6 +755,10 @@ namespace KennerZombies
         private void Build()
         {
             Clear();
+            // This match's own copy of the map: its props looked for again (a second match on the same map got boxes)
+            AssetCatalog.Rescan();
+            // Mustang & Sally on for the match (the PaP mod's own cheat setting may be off)
+            ZombiesPaP.LookSally();
             _map = MapEditor.Read(_location);
             if (_map == null)
             {
@@ -747,6 +788,8 @@ namespace KennerZombies
             }
             foreach (MapEditor.Entry e in _map.Entries)
             {
+                try
+                {
                 switch (e.Type)
                 {
                     case MapEditor.Kind.Blocker:
@@ -849,6 +892,13 @@ namespace KennerZombies
                         shown++;
                         break;
                 }
+                }
+                catch (Exception entryFail)
+                {
+                    // One broken entry no longer stops the rest of the map being built (the headless built no match on One
+                    // Room, 2026-11-29: an exception part way through left it with no rounds)
+                    ZombiesPlugin.Log.LogError($"Zombies match: layout entry {e.Type} '{e.What}' at {MapEditor.Pos(e)} not built: {entryFail}");
+                }
             }
             if (boxPlaces.Count > 0)
             {
@@ -886,7 +936,8 @@ namespace KennerZombies
             HoldTimeAndWeather();
             // EFT's clock and weather may not be ready yet, or the raid's own weather lands after us: set again a while
             _reholdUntil = Time.time + 20f;
-            Points = StartPoints;
+            // Prestige 1 and 3: 250 more starting points each (ZombiesLevel)
+            Points = StartPoints + ZombiesLevel.StartBonus;
             ZombiesPlugin.Log.LogInfo($"Zombies match: {_location} built, {solid} blockers/walls, {buyable} doors/debris, {shown} props/machines/wall buys/windows");
             // (SettleWalkBoxes is off: lowering the walk boxes left the zombies above them on the baked navmesh, stuck)
             ZombiesPhotos.OnMatchBuilt(this);
@@ -982,7 +1033,16 @@ namespace KennerZombies
         private MapVisual Model(MapEditor.Entry e, int layer, bool solid)
         {
             MapVisual v = MapVisual.Make(e, true);
-            if (solid && !v.HasOwnColliders)
+            // Pack-a-Punch is solid as drawn, whichever machine this player sees (the entry's box fitted neither: players
+            // walked into both, user 2026-11-29); the entry's box only when its model has nothing to go on
+            if (solid && e.Type == MapEditor.Kind.PackAPunch)
+            {
+                int pieces = v.AddModelSolids(layer);
+                if (pieces == 0)
+                    v.AddSolid(layer);
+                ZombiesDebug.Log($"Pack-a-Punch solid as drawn: {pieces} piece(s)");
+            }
+            else if (solid && !v.HasOwnColliders)
                 v.AddSolid(layer);
             _built.Add(v.gameObject);
             return v;
@@ -1168,6 +1228,15 @@ namespace KennerZombies
                 ZombiesProfile.Measure("GUI ZombiesPause.Draw", () => ZombiesPause.Draw());
             if (Built && Event.current.type == EventType.Repaint && ZombiesPlugin.RaidStarted)
             {
+                // LEVEL UP! (the zombies player level, crossed mid-match), a gun's mastery level, the live level bar
+                ZombiesSwipe.DrawBash();
+                // The level and the pinned challenge in the match's menu, not over the game (user, 2026-11-26)
+                // Not over a window of ours either (it drew on top of SOCIAL: user, 2026-11-30)
+                if (ZombiesFrontEnd.InMatchMenu && !ZombiesGameOver.Active && !ZombiesStatsScreen.Open && !ZombiesFrontEnd.ModalUp)
+                {
+                    ZombiesLevel.DrawMenuPanel();
+                    ZombiesChallenges.DrawPinned();
+                }
                 // The match's Esc menu up: the round, portraits and points stand aside (user, 2026-11-10)
                 bool menuUp = ZombiesFrontEnd.InMatchMenu;
                 if (!menuUp)
@@ -1175,8 +1244,15 @@ namespace KennerZombies
                 if (Active)
                 {
                     ZombiesProfile.Measure("GUI ZombiesTeam.DrawTags", () => ZombiesTeam.DrawTags());
+                    if (!menuUp && !ZombiesFrontEnd.ModalUp)
+                    {
+                        ZombiesAltAmmo.DrawTurned();
+                        ZombiesAltAmmo.DrawProc();
+                    }
                     ZombiesProfile.Measure("GUI ZombiesStats.DrawBoard", () => ZombiesStats.DrawBoard());
                     ZombiesProfile.Measure("GUI ZombiesSlaps.Draw", () => ZombiesSlaps.Draw());
+                    ZombiesProfile.Measure("GUI ZombiesWidow.DrawScreen", () => ZombiesWidow.DrawScreen());
+                    ZombiesProfile.Measure("GUI ZombiesStance.Draw", () => ZombiesStance.Draw());
                     ZombiesProfile.Measure("GUI ZombiesDowned.Draw", () => ZombiesDowned.Draw());
                     ZombiesProfile.Measure("GUI ZombiesBarricade.DrawPrompt", () => ZombiesBarricade.DrawPrompt());
                     // What you're looking at: our own list (EFT's grey one kept out of sight)
@@ -1187,12 +1263,17 @@ namespace KennerZombies
                     ZombiesProfile.Measure("GUI ZombiesAmmo.Draw", () => ZombiesAmmo.Draw());
                     ZombiesProfile.Measure("GUI ZombiesPowerUps.Draw", () => ZombiesPowerUps.Draw());
                     ZombiesProfile.Measure("GUI ZombiesNoDamage.Draw", () => ZombiesNoDamage.Draw());
-                    ZombiesProfile.Measure("GUI ZombiesFireMode.DrawCrosshair", () => ZombiesFireMode.DrawCrosshair(Singleton<GameWorld>.Instance?.MainPlayer));
+                    // Not over the Esc menu or a window of ours (it sat in the middle of SOCIAL: 2026-11-30 test)
+                    if (!ZombiesFrontEnd.InMatchMenu && !ZombiesFrontEnd.ModalUp)
+                        ZombiesProfile.Measure("GUI ZombiesFireMode.DrawCrosshair", () => ZombiesFireMode.DrawCrosshair(Singleton<GameWorld>.Instance?.MainPlayer));
                     ZombiesProfile.Measure("GUI ZombiesGrenadeIndicator.Draw", () => ZombiesGrenadeIndicator.Draw());
                 }
             }
             // (The Esc menu's old ZOMBIES CONTROLS button is gone: the match's own Esc menu, ZombiesFrontEnd, opens the
             // zombies settings page)
+            // LEVEL UP! / WEAPON LEVEL UP! / CHALLENGE COMPLETE!, one at a time at the top middle, over the HUD
+            if (Built && ZombiesPlugin.RaidStarted && Event.current.type == EventType.Repaint)
+                ZombiesAnnounce.Draw();
             // Over everything, from the moment the map is built (the loading screen's end included)
             if (Event.current.type == EventType.Repaint)
                 DrawFadeIn();
@@ -1204,25 +1285,51 @@ namespace KennerZombies
 
     /// <summary>
     /// The original's power switch (Kino der Toten's, zombies.bundle zm_power_switch): look at it for "Turn on the power". Thrown,
-    /// the lever pulls down with its clunk (the "pull" anim), and as it lands the power's on for the whole match
+    /// the lever swings up with its clack (the "pull" anim) and lands 0.5 s in: the knife switch arcs (ZombiesPowerBox: a
+    /// spark burst, the surge, its bulb and dials lit, crackling from then on) and the power's on for the whole match
     /// (ZombiesMatch.PowerOn: Kino's power-on, every power light, perk machine and Pack-a-Punch to life, ZB-013's door);
-    /// then it sits down, dials humming (the "on" idle loop). Without the bundle it's the stand-in box, same switch.
+    /// then it sits up, dials humming (the "on" idle loop). A teammate's throw plays the same on everyone's box (it used to
+    /// stay down and silent on every game but the thrower's). Without the bundle it's the stand-in box, same switch.
     /// </summary>
     internal class PowerSwitch : MonoBehaviour
     {
-        private const float InteractDistance = 2.5f, PullTime = 1.67f;
+        // The lever lands on its contacts 15 frames (0.5 s) into p7_fxanim_zm_power_switch_start_anim; zm_power_lever's
+        // clack is 0.3 s into the clip, so it starts 0.2 s into the pull
+        private const float InteractDistance = 2.5f, PullTime = 1.67f, Contact = 0.5f, ClackAt = 0.3f;
         private readonly ZombiesInteraction _menu = new ZombiesInteraction();
         private Animator _animator;
         private bool _thrown;
+        private float _built;
 
         private void Start()
         {
+            _built = Time.time;
             _animator = GetComponentInChildren<Animator>(true);
             _animator?.Play(ZombiesMatch.PowerIsOn ? "on" : "off");
+            if (ZombiesMatch.PowerIsOn)
+            {
+                _thrown = true;
+                ZombiesPowerBox.Live(gameObject, false);
+            }
         }
 
         private void Update()
         {
+            if (!_thrown && ZombiesMatch.PowerIsOn)
+            {
+                // Someone else threw it (a teammate, or the host's power reaching this game). Just up and lit, no pull, when
+                // the map is powered from the start or this game is still coming in (back after a drop)
+                _thrown = true;
+                _menu.Reset();
+                if (ZombiesMatch.AlwaysPowered || !ZombiesMatch.LoadedIn || Time.time - _built < 5f)
+                {
+                    _animator?.Play("on");
+                    ZombiesPowerBox.Live(gameObject, false);
+                }
+                else
+                    StartCoroutine(Pull(false));
+                return;
+            }
             if (_thrown || ZombiesMatch.PowerIsOn)
             {
                 _menu.Reset();
@@ -1245,20 +1352,28 @@ namespace KennerZombies
                 return;
             _thrown = true;
             _menu.Reset();
-            StartCoroutine(Pull());
+            StartCoroutine(Pull(true));
         }
 
-        private IEnumerator Pull()
+        private IEnumerator Pull(bool mine)
         {
-            Sound("Audio_Lever");
-            if (_animator != null)
-            {
-                _animator.Play("pull", 0, 0f);
-                yield return new WaitForSeconds(PullTime);
-                _animator.Play("on");
-            }
-            Sound("Audio_PowerOn");
-            ZombiesMatch.PowerOn();
+            _animator?.Play("pull", 0, 0f);
+            yield return new WaitForSeconds(Contact - ClackAt);
+            // The lever: the clack and the arc building on the contacts (the user's BO3 power switch pack, "Flip", 2026-11-29),
+            // through the mode's own sounds (F12 "Levers and switches"). The prefab's own only when the file is missing.
+            if (ZombiesSounds.Clip("zm_power_lever") != null)
+                ZombiesSounds.At("zm_power_lever", transform.position + Vector3.up * 0.6f, 1f, 30f);
+            else
+                Sound("Audio_Lever");
+            yield return new WaitForSeconds(ClackAt);
+            // Contact: the switch arcs and the power's on
+            ZombiesPowerBox.Live(gameObject, true);
+            if (ZombiesSounds.Clip("zm_power_surge") == null)
+                Sound("Audio_PowerOn");
+            if (mine)
+                ZombiesMatch.PowerOn();
+            yield return new WaitForSeconds(PullTime - Contact);
+            _animator?.Play("on");
         }
 
         // The prefab's own 3D sounds (switched off when the model was placed)
@@ -1303,6 +1418,9 @@ namespace KennerZombies
 
         private IEnumerator Chalk()
         {
+            // The headless shows nothing (and has no shader for the board: it threw there)
+            if (ZombiesNet.Headless)
+                yield break;
             string name = _grenades ? "grenades" : _gun?.Name ?? _entry.What;
             MapVisual visual = GetComponent<MapVisual>();
             for (float until = Time.time + 30f; Time.time < until && (visual == null || visual.ModelRoot == null); )
@@ -1314,7 +1432,7 @@ namespace KennerZombies
             }
             _gunModel = visual.ModelRoot;
             FindWall(name);
-            Texture2D chalk = ZombiesChalk.Draw(_gunModel.gameObject, _out, transform.up, out Vector2 size);
+            Texture2D chalk = ZombiesChalk.Draw(_gunModel.gameObject, _out, transform.up, out Vector2 size, out Vector3 drawnMiddle);
             if (chalk == null)
             {
                 // Never invisible: the gun shows on the wall instead
@@ -1331,7 +1449,8 @@ namespace KennerZombies
             // was inside the wall: the gun sits half in it, so the board and the chalk never showed.)
             float gunBack = Vector3.Dot(b.center - _wall, _out)
                             - Mathf.Abs(Vector3.Dot(b.extents, new Vector3(Mathf.Abs(_out.x), Mathf.Abs(_out.y), Mathf.Abs(_out.z))));
-            Vector3 back = b.center - _out * Vector3.Dot(b.center - _wall, _out) + _out * 0.005f;
+            // On the middle of what the chalk drew (the measured box can reach past the model: the M67's did)
+            Vector3 back = drawnMiddle - _out * Vector3.Dot(drawnMiddle - _wall, _out) + _out * 0.005f;
             ZombiesPlugin.Log.LogInfo($"Wall buy {name}: the gun's back is {gunBack * 100f:0.0} cm {(gunBack < 0f ? "into" : "out from")} the wall, board put on the wall's face");
             string shader = "none";
             string how;
@@ -1349,6 +1468,18 @@ namespace KennerZombies
             // The gun half out of the board, towards the arrow: its middle on the board's face (where it slides out to)
             Vector3 face = back + _out * (_entry.NoBoard ? 0f : BoardThickness);
             _gunModel.position += _out * Vector3.Dot(face - b.center, _out);
+            // One soft light on the middle of the board (user, 2026-11-29: "wall buys have lights they should be in the
+            // center of the wall buy board"): the lights the guns brought (their flashlights) are taken off in Update
+            var lightGo = new GameObject("KZ_WallBuyLight");
+            lightGo.transform.SetParent(transform, true);
+            lightGo.transform.position = back + _out * 0.4f;
+            Light boardLight = lightGo.AddComponent<Light>();
+            boardLight.type = LightType.Point;
+            boardLight.color = new Color(1f, 0.88f, 0.7f);
+            boardLight.range = Mathf.Clamp(Mathf.Max(size.x, size.y) * 1.2f + 0.6f, 1f, 2.4f);
+            boardLight.intensity = 0.9f;
+            boardLight.shadows = LightShadows.None;
+            _boardLight = boardLight;
             int lines = chalk.GetPixels32().Count(c => c.a > 40);
             ZombiesPlugin.Log.LogInfo($"Wall buy {name}: chalk {size.x:0.00} x {size.y:0.00} m ({lines} chalk pixels, {how}), " +
                                       $"{(_entry.NoBoard ? "no board" : "on a board (" + shader + ")")}, at {back}");
@@ -1551,10 +1682,23 @@ namespace KennerZombies
                 _gunModel.position = end;
         }
 
+        private Light _boardLight;
+        private float _nextUnlit;
+
         private void Update()
         {
             if ((_gun != null || _grenades) && ZombiesPlugin.CurrentPlayer(out GamePlayerOwner owner, out Player player))
                 _menu.Tick(owner, ((Component)player).transform, transform, InteractDistance, Options);
+            // The gun's own lights (a flashlight or laser on its build) lit the wall off to one side: they light nothing
+            // (as the box's guns: their scripts keep driving them, harmlessly). Checked each second, as those scripts add
+            // their lights a moment after the model is made
+            if (_gunModel != null && Time.time >= _nextUnlit)
+            {
+                _nextUnlit = Time.time + 1f;
+                foreach (Light l in _gunModel.GetComponentsInChildren<Light>(true))
+                    if (l != null && l != _boardLight && l.cullingMask != 0)
+                        l.cullingMask = 0;
+            }
         }
 
         private void OnDestroy() => _menu.Reset();
@@ -1569,7 +1713,23 @@ namespace KennerZombies
             ZombiesGrenades.FillTo(player, ZombiesGrenades.Most);
         }
 
-        private int AmmoPrice => Mathf.Max(0, _entry.Price / 2);
+        /// <summary>The dev file: its first option, as its prompt would; null when it isn't this gun's wall.</summary>
+        internal string DevUse(string gun)
+        {
+            if (_gun == null || _gun.Name.IndexOf(gun, StringComparison.OrdinalIgnoreCase) < 0)
+                return null;
+            foreach ((string label, Action use) in Options())
+            {
+                use?.Invoke();
+                return (use != null ? "used: " : "can't: ") + label;
+            }
+            return "nothing offered";
+        }
+
+        // A Pack-a-Punched gun's ammo costs 4,500 (user, 2026-12-01)
+        private const int PaPAmmoPrice = 4500;
+
+        private int AmmoPrice(Weapon owned) => ZombiesPaP.Infused(owned) ? PaPAmmoPrice : Mathf.Max(0, _entry.Price / 2);
 
         // The same gun carried already (by its weapon template)
         private Weapon Owned()
@@ -1577,7 +1737,9 @@ namespace KennerZombies
             string tpl = (string)_gun.Base?["tpl"];
             if (tpl == null || !ZombiesPlugin.CurrentPlayer(out _, out Player player))
                 return null;
-            return player.InventoryController.Inventory.Equipment.GetAllItems().OfType<Weapon>().FirstOrDefault(w => w.TemplateId.ToString() == tpl);
+            var guns = player.InventoryController.Inventory.Equipment.GetAllItems().OfType<Weapon>().ToList();
+            // As the table knows it first: an upgraded build can have another template than the gun on the wall
+            return guns.FirstOrDefault(w => ZombiesGunTable.Of(w)?.Id == _gun.Id) ?? guns.FirstOrDefault(w => w.TemplateId.ToString() == tpl);
         }
 
         private IEnumerable<(string, Action)> Options()
@@ -1590,7 +1752,7 @@ namespace KennerZombies
             }
             Weapon owned = Owned();
             if (owned != null)
-                yield return ($"Buy ammo for {_gun.Name} ({AmmoPrice})", ZombiesMatch.Afford(AmmoPrice, () => BuyAmmo(owned)));
+                yield return ($"Buy ammo for {_gun.Name} ({AmmoPrice(owned)})", ZombiesMatch.Afford(AmmoPrice(owned), () => BuyAmmo(owned)));
             else
                 yield return ($"Buy {_gun.Name} ({_entry.Price})", ZombiesMatch.Afford(_entry.Price, BuyGun));
         }
@@ -1608,10 +1770,11 @@ namespace KennerZombies
 
         private void BuyAmmo(Weapon owned)
         {
-            if (!ZombiesMatch.Spend(AmmoPrice))
+            int price = AmmoPrice(owned);
+            if (!ZombiesMatch.Spend(price))
                 return;
             ZombiesAmmo.FillGun(owned);
-            ZombiesPlugin.Log.LogInfo($"Zombies match: bought ammo for {_gun.Name} for {AmmoPrice}");
+            ZombiesPlugin.Log.LogInfo($"Zombies match: bought ammo for {_gun.Name} for {price}");
             ZombiesSounds.Head("zm_wallbuy", 0.9f);
         }
     }
@@ -1646,6 +1809,12 @@ namespace KennerZombies
 
         private void Update()
         {
+            // An exfil room's door: open in the exfil rounds, shut again after
+            if (_entry.OpensForExfil)
+            {
+                ExfilDoor();
+                return;
+            }
             // One the power opens: no prompt, it goes when the power comes on
             if (_entry.OpensWithPower)
             {
@@ -1678,6 +1847,93 @@ namespace KennerZombies
         {
             string what = IsDoor ? "Open door" : "Clear debris";
             yield return ($"{what} ({_entry.Price})", ZombiesMatch.Afford(_entry.Price, Buy));
+        }
+
+        // ---------- An exfil room's door (user, 2026-11-28: "an exfil room with a jail door blocking access until the 15th and
+        // every 5th round if players are in the room when the 5th round thing ends they get teleported outside of it and the
+        // jail door is closed"): no prompt; it slides up when the exfil round comes (the lever's ready) and back down when the
+        // window passes or the exfil fails, anyone still in the room behind it (the exfil zone) put back out in front of it
+        // first. Each game opens and shuts its own copy from the exfil's state (the host's), and puts its own player out ----------
+
+        private bool _exfilOpen, _exfilMoving;
+        private Vector3 _shutAt;
+        private bool _shutKnown;
+
+        private void ExfilDoor()
+        {
+            if (!_shutKnown)
+            {
+                _shutAt = transform.position;
+                _shutKnown = true;
+            }
+            bool want = ZombiesExfil.RoomOpen;
+            if (_exfilMoving || want == _exfilOpen)
+                return;
+            if (!want)
+                PutOut();
+            StartCoroutine(ExfilSlide(want));
+        }
+
+        // Your player, still in the room behind the door: back out in front of it (its front is the side players use)
+        private void PutOut()
+        {
+            Player me = Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer;
+            if (me == null || !ZombiesExfil.InZone(me.Transform.position))
+                return;
+            Vector3 front = transform.forward;
+            front.y = 0f;
+            front = front.sqrMagnitude > 0.001f ? front.normalized : Vector3.forward;
+            Vector3 spot = _shutAt + front * 1.6f + Vector3.up * 0.1f;
+            if (Physics.Raycast(spot + Vector3.up * 1.5f, Vector3.down, out RaycastHit hit, 4f, ~0, QueryTriggerInteraction.Ignore))
+                spot = hit.point + Vector3.up * 0.05f;
+            me.Teleport(spot, false);
+            ZombiesPlugin.Log.LogInfo($"Zombies match: the exfil room shut with you in it: put back out at {spot}");
+            ZombiesPlugin.Notify("The exfil room's closed: next chance at round " + ZombiesExfil.NextExfilRound(ZombiesRounds.Round + 1) + ".", false);
+        }
+
+        private IEnumerator ExfilSlide(bool open)
+        {
+            _exfilMoving = true;
+            Vector3 size = GetComponent<MapVisual>()?.Size ?? new Vector3(1.5f, 2f, 0.3f);
+            Vector3 middle = _shutAt + Vector3.up * size.y * 0.5f;
+            Vector3 up = _shutAt + Vector3.up * (size.y + 0.05f);
+            Vector3 from = open ? _shutAt : up, to = open ? up : _shutAt;
+            if (open)
+            {
+                // The jail door's own: its slide and the buzzer together (user, 2026-11-29; tools\make_jail_door_sound.py),
+                // heard round the room; the lightning still runs over it
+                ZombiesSounds.At("zm_door_jail_open", middle, 1f, 60f);
+                ZombiesLightning.SurgeAt(middle, size, ClearSeconds + 0.3f);
+                ZombiesZones.OpenAround(_shutAt);
+            }
+            else
+                ZombiesSounds.At(MoveSound, middle, 1f, 40f);
+            float start = Time.time;
+            while (Time.time < start + ClearSeconds)
+            {
+                float t = (Time.time - start) / ClearSeconds;
+                transform.position = Vector3.Lerp(from, to, open ? t * t : 1f - (1f - t) * (1f - t));
+                yield return null;
+            }
+            transform.position = to;
+            if (!open)
+                ZombiesSounds.At("zm_door_slam", middle, 0.8f, 40f);
+            _exfilOpen = open;
+            _exfilMoving = false;
+            ZombiesPlugin.Log.LogInfo($"Zombies match: the exfil room's door {(open ? "opened" : "shut")} ({_entry.What})");
+        }
+
+        /// <summary>The cheat menu (ZombiesCheats): opened for nothing, on every game, as if bought.</summary>
+        public bool OpenFree()
+        {
+            if (_clearing || _entry.OpensForExfil)
+                return false;
+            _clearing = true;
+            _menu.Reset();
+            ZombiesPlugin.Log.LogInfo($"Zombies match: cheat menu opened {_entry.Type} ({_entry.What})");
+            ZombiesNet.Opened(ZombiesMatch.EntryIndex(_entry));
+            StartCoroutine(Clear());
+            return true;
         }
 
         private void Buy()

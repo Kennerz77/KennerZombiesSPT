@@ -56,6 +56,7 @@ namespace KennerZombies
         {
             KeptThisMatch = false;
             Forfeited = false;
+            ZombiesLevel.NewMatch();
         }
 
         /// <summary>Left the match from the menu: nothing banked, no report, straight to the main menu.</summary>
@@ -78,7 +79,9 @@ namespace KennerZombies
         private static bool _menuInputOff;
 
         private static string Dir => Path.Combine(ZombiesPlugin.Dir, "logs");
-        private static string LastFile => Path.Combine(Dir, "last_report.json");
+        // One per profile, as the history: two profiles on one install showed each other's report
+        private static string LastFile => Path.Combine(Dir,
+            $"last_report_{SPT.Reflection.Utils.ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.ProfileId ?? "unknown"}.json");
 
         /// <summary>A report from an earlier match is saved (the menu's MATCH REPORT button shows only then).</summary>
         public static bool HasSaved => File.Exists(LastFile);
@@ -155,6 +158,12 @@ namespace KennerZombies
                     Xp = ZombiesXp.Work(ZombiesStats.Mine, rounds),
                 };
                 ZombiesPlugin.Instance.StartCoroutine(RefreshRows(_last));
+                // Where the zombies level stood before this match (the report's bar climbs from here)
+                if (ZombiesLevel.Known)
+                {
+                    _last.Xp.LevelXpBefore = ZombiesLevel.BankedXp;
+                    _last.Xp.PrestigeBefore = ZombiesLevel.Prestige;
+                }
                 ZombiesXp.Send(_last.Xp, _last.Map, rounds);
                 Save(_last);
                 ZombiesHistory.Add(ZombiesHistory.Now(rounds, _last.Xp));
@@ -310,10 +319,15 @@ namespace KennerZombies
                 if (!_last.Review)
                     LogPlaying();
             }
-            float nameW = 300f * k, colW = 130f * k, rowH = 46f * k, lineH = 34f * k;
             ZombiesXp.Result xp = _last.Xp;
             int xpLines = xp?.Lines.Count ?? 0;
-            float tallyH = xp == null ? 0f : 150f * k + lineH * (xpLines + 4);
+            // Taller than the screen (2 players and 11 XP lines already were): all of it smaller, or its button was off the
+            // screen. The numbers are the heights below, for a 1080 high screen
+            float tall = 260f + 46f * Mathf.Max(1, _last.Rows.Count)
+                + (xp == null ? 0f : 150f + 34f * (xpLines + 4) + (xp.LevelXpBefore >= 0 ? 110f : 0f));
+            k *= Mathf.Min(1f, 1060f / tall);
+            float nameW = 300f * k, colW = 130f * k, rowH = 46f * k, lineH = 34f * k;
+            float tallyH = xp == null ? 0f : 150f * k + lineH * (xpLines + 4) + (xp.LevelXpBefore >= 0 ? 110f * k : 0f);
             float w = nameW + colW * Columns.Length + 60f * k, h = 260f * k + rowH * Mathf.Max(1, _last.Rows.Count) + tallyH;
             var box = new Rect((Screen.width - w) / 2f, Mathf.Max(10f * k, (Screen.height - h) / 2f), w, h);
             ZombiesUi.ImguiPanel(box);
@@ -327,7 +341,7 @@ namespace KennerZombies
             _head.fontSize = Mathf.RoundToInt(22f * k);
             _head.normal.textColor = ZombiesUi.Ink;
             GUI.Label(new Rect(box.x, y + 64f * k, w, 32f * k),
-                $"{_last.Map}   ·   {(_last.Rounds == 1 ? "1 round" : _last.Rounds + " rounds")} survived   ·   {_last.Time}   ·   {_last.When}", _head);
+                $"{(ZombiesMaps.Is(_last.Map) ? ZombiesParty.MapName(_last.Map) : _last.Map)}   ·   {(_last.Rounds == 1 ? "1 round" : _last.Rounds + " rounds")} survived   ·   {_last.Time}   ·   {_last.When}", _head);
             y += 120f * k;
             _head.fontSize = Mathf.RoundToInt(18f * k);
             _head.alignment = TextAnchor.MiddleLeft;
@@ -358,12 +372,21 @@ namespace KennerZombies
             if (xp != null)
                 DrawTally(xp, box, y + rowH * (_last.Rows.Count + 1) + 20f * k, k, lineH);
             _button.fontSize = Mathf.RoundToInt(26f * k);
-            if (GUI.Button(new Rect(box.x + (w - 240f * k) / 2f, box.yMax - 66f * k, 240f * k, 48f * k), _last.Review ? "BACK" : "NEXT", _button))
+            // Esc does the same as BACK / NEXT (user, 2026-11-27: "esc doesnt back out of the match report screen")
+            Event ev = Event.current;
+            bool esc = ev.type == EventType.KeyDown && ev.keyCode == KeyCode.Escape;
+            if (esc)
+            {
+                ev.Use();
+                ZombiesUi.EscUsedAt = Time.unscaledTime;
+            }
+            if (GUI.Button(new Rect(box.x + (w - 240f * k) / 2f, box.yMax - 66f * k, 240f * k, 48f * k), _last.Review ? "BACK" : "NEXT", _button) || esc)
             {
                 if (!_last.Review)
                     Save(_last); // again, now with the banked total
                 _last = null;
                 _ticked = 0;
+                _barLevelShown = 0;
                 Func<System.Threading.Tasks.Task> toMenu = _toMenu;
                 _toMenu = null;
                 ZombiesAfterRaid.ShowEftScreens();
@@ -538,6 +561,83 @@ namespace KennerZombies
             _cell.alignment = TextAnchor.MiddleRight;
             string bank = xp.Total.HasValue ? $"Your total: {xp.Total.Value:N0}" : xp.Error ?? (_last.Review ? "" : "Banking...");
             GUI.Label(new Rect(x, ty + lineH * 2.5f, w, lineH), bank, _cell);
+            if (xp.LevelXpBefore >= 0)
+                DrawLevelBar(xp, x, ty + lineH * 3.8f, w, after - 2f, k);
+        }
+
+        // The zombies level bar (user, 2026-11-26: "the zombies lvl bar at the bottom that glides up per level received in
+        // that match"): it fills from where the level stood before the match, through every level this match's XP gave
+        private int _barLevelShown;
+
+        private void DrawLevelBar(ZombiesXp.Result xp, float x, float y, float w, float t, float k)
+        {
+            if (t < 0f)
+                return;
+            int p = xp.PrestigeBefore;
+            long gained = ZombiesLevel.Gain(xp.Xp);
+            long before = xp.LevelXpBefore, after = before + gained;
+            int startLevel = ZombiesLevel.LevelAt(before, p, out long intoBefore), endLevel = ZombiesLevel.LevelAt(after, p, out _);
+            float span = 1.2f + 0.7f * Mathf.Max(0, endLevel - startLevel);
+            float f = _last.Review ? 1f : Mathf.Clamp01(t / span);
+            f = 1f - (1f - f) * (1f - f);
+            long now = before + (long)(gained * f);
+            int lv = ZombiesLevel.LevelAt(now, p, out long into);
+            bool top = lv >= ZombiesLevel.MaxLevelFor(p);
+            // Past MAX the bar fills towards the next payout (every OverflowStep XP pays Dr. K points)
+            bool max = ZombiesLevel.IsMax(lv, p);
+            long step = ZombiesLevel.OverflowStep, overNow = System.Math.Max(0, now - ZombiesLevel.ToMaxFor(p)),
+                overBefore = System.Math.Max(0, before - ZombiesLevel.ToMaxFor(p));
+            float frac = max ? (overNow % step) / (float)step : top ? 1f : into / (float)ZombiesLevel.Step(lv);
+            if (_barLevelShown == 0)
+                _barLevelShown = startLevel;
+            if (lv > _barLevelShown)
+            {
+                _barLevelShown = lv;
+                if (!_last.Review)
+                    ZombiesUi.Sound("player_levelup");
+            }
+            var icon = new Rect(x, y, 56f * k, 56f * k);
+            if (Event.current.type == EventType.Repaint)
+                GUI.DrawTexture(icon, ZombiesLevel.Icon(p), ScaleMode.ScaleToFit);
+            _cell.fontSize = Mathf.RoundToInt(22f * k);
+            _cell.richText = true;
+            _cell.alignment = TextAnchor.MiddleLeft;
+            _cell.normal.textColor = ZombiesLevel.NameColour(p) ?? Color.white;
+            GUI.Label(new Rect(icon.xMax + 12f * k, y, w * 0.5f, 28f * k), "ZOMBIES LEVEL " + (ZombiesLevel.IsMax(lv, p) ? ZombiesLevel.RainbowRich("MAX") : lv.ToString()) + (lv > startLevel ? $"   <color=#ffb040>+{lv - startLevel} LEVEL{(lv - startLevel == 1 ? "" : "S")}!</color>" : ""), _cell);
+            _cell.alignment = TextAnchor.MiddleRight;
+            _cell.normal.textColor = new Color(1f, 0.62f, 0.2f);
+            _cell.fontSize = Mathf.RoundToInt(18f * k);
+            GUI.Label(new Rect(x + w * 0.45f, y, w * 0.55f, 28f * k), max ? $"{overNow % step:N0} / {step:N0} XP  (+{ZombiesLevel.PointsPastTop} DR. K POINTS)" : top ? "TOP LEVEL" : $"{into:N0} / {ZombiesLevel.Step(lv):N0} XP", _cell);
+            var bar = new Rect(icon.xMax + 12f * k, y + 34f * k, w - (icon.width + 12f * k), 16f * k);
+            if (Event.current.type == EventType.Repaint)
+            {
+                Color was = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, 0.6f);
+                GUI.DrawTexture(new Rect(bar.x - 2f * k, bar.y - 2f * k, bar.width + 4f * k, bar.height + 4f * k), Texture2D.whiteTexture);
+                GUI.color = new Color(1f, 1f, 1f, 0.08f);
+                GUI.DrawTexture(bar, Texture2D.whiteTexture);
+                // What this match gave, in a darker orange after what was there before it (user, 2026-11-26); a level
+                // passed this match: all of this one is new
+                float from = max ? (overBefore / step == overNow / step ? (overBefore % step) / (float)step : 0f)
+                    : lv == startLevel && !top ? Mathf.Clamp01(intoBefore / (float)ZombiesLevel.Step(lv)) : 0f;
+                from = Mathf.Min(from, frac);
+                GUI.color = new Color(1f, 0.58f, 0.12f);
+                GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width * from, bar.height), Texture2D.whiteTexture);
+                GUI.color = new Color(0.78f, 0.32f, 0.04f);
+                GUI.DrawTexture(new Rect(bar.x + bar.width * from, bar.y, bar.width * (frac - from), bar.height), Texture2D.whiteTexture);
+                GUI.color = new Color(1f, 0.85f, 0.5f, 0.35f);
+                GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width * frac, bar.height * 0.4f), Texture2D.whiteTexture);
+                GUI.color = was;
+            }
+            // "+N XP" under the new part's end
+            if (xp.Xp > 0)
+            {
+                _cell.alignment = TextAnchor.UpperCenter;
+                _cell.fontSize = Mathf.RoundToInt(16f * k);
+                _cell.normal.textColor = new Color(0.95f, 0.45f, 0.1f);
+                float endX = Mathf.Clamp(bar.x + bar.width * frac, bar.x + 60f * k, bar.xMax - 60f * k);
+                GUI.Label(new Rect(endX - 120f * k, bar.yMax + 2f * k, 240f * k, 24f * k), $"+{(long)(gained * f):N0} XP", _cell);
+            }
         }
 
         private int _ticked, _styledAt;

@@ -99,9 +99,21 @@ namespace KennerZombies
 
         private const float RaygunLineChance = 0.6f;
 
+        private static bool EndScene => ZombiesGameOver.Active || ZombiesExfil.Escaped;
+
+        /// <summary>The line playing now cut off (an end scene begins).</summary>
+        public static void Hush()
+        {
+            if (_source != null && _source.isPlaying)
+                _source.Stop();
+        }
+
         public static void Say(string category, float chance = 1f, float wait = 4f)
         {
             if (!ZombiesMatch.Active || Time.time < _quietUntil)
+                return;
+            // No lines in the end scenes (user, 2026-11-27): game over, or out through the exfil
+            if (EndScene)
                 return;
             if (Next.TryGetValue(category, out float next) && Time.time < next)
                 return;

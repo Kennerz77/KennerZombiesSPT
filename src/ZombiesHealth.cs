@@ -114,6 +114,13 @@ namespace KennerZombies
             // Wunderwaffe's lightning too: every zombie in the chain dies, every round, as in the original (user, 2026-11-16)
             bool thundergun = hit.Weapon != null && ZombiesAmmo.IsThundergun(hit.Weapon as Item);
             bool wunderwaffe = hit.Weapon is Item w && w.TemplateId.ToString() == ZombiesAmmo.WunderwaffeId;
+            // Turned (Pack-a-Punch's Alternate Ammo), on any hit: it fights on the players' side now, as good as new
+            if (ZombiesAltAmmo.TurnInstead(zombie, hit))
+            {
+                Pools[zombie] = Full;
+                hit.Damage = 0.01f;
+                return;
+            }
             if (pool <= 0f || ZombiesPowerUps.InstaKill || thundergun || wunderwaffe)
             {
                 Pools.Remove(zombie);
@@ -155,7 +162,7 @@ namespace KennerZombies
                     : hit.Damage / 160f * (up ? _mk2HitUp?.Value ?? 3500f : _mk2Hit?.Value ?? 2000f);
             }
             if (hit.DamageType == EDamageType.Explosion || hit.DamageType == EDamageType.GrenadeFragment)
-                return hit.Damage * scale * 2f;
+                return hit.Damage * scale * 2f * ZombiesGrenades.StickyShare(hit.HitPoint);
             float damage = GunDamage(hit.Weapon as Weapon, hit.Damage, scale);
             // The part hit: the collider when there is one, else the body part EFT passed with the hit (a teammate's
             // shot on a Fika host carries no collider)
@@ -211,8 +218,10 @@ namespace KennerZombies
 
         private static float GunDamage(Weapon gun, float eftDamage, float oldScale)
         {
+            // The starting M1911; switched to plain upgraded rounds at Pack-a-Punch it hits like the other pistols
+            // (user, 2026-11-27), Pack-a-Punch's own damage bonus on top
             if (gun != null && gun.TemplateId == M1911)
-                return eftDamage / 72f * (_dmgStarter?.Value ?? 20f);
+                return eftDamage / 72f * (ZombiesPaP.Infused(gun) && !ZombiesPaP.IsSally(gun) ? _dmgPistol?.Value ?? 65f : _dmgStarter?.Value ?? 20f);
             // The M1A is the original's M14 (the early wall rifle, 8 a mag): not a marksman's 220 (it one-shot round 2 zombies,
             // user 2026-11-09). 110 a body shot (7.62 M80 = EFT 80): round 2 takes 2 body shots or 1 to the head
             if (gun != null && gun.TemplateId == M1A)

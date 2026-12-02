@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using BepInEx.Configuration;
@@ -145,6 +145,7 @@ namespace KennerZombies
             ReloadPrompt = config.Bind(section, "Reload reminder", true, new ConfigDescription(
                 "Press (key) to reload shows under the crosshair once the mag is down to a quarter.", null,
                 new ZombiesPlugin.ConfigurationManagerAttributes { Order = 101 }));
+            ZombiesStance.Bind(config, section);
             foreach (var d in Defaults)
                 Keys[d.act] = config.Bind(section, d.label.Replace("/", "or").Replace("(", "").Replace(")", ""), d.key,
                     new ConfigDescription($"{d.label} in a zombies match (also on the Esc menu's ZOMBIES CONTROLS page).", null,
@@ -174,6 +175,11 @@ namespace KennerZombies
         // In a match, with nothing else (a menu, the editor, our controls page) taking the keys
         private static bool Using => ZombiesMatch.Active && ZombiesMatch.LoadedIn && !MapEditor.IsOpen && !_menuOpen && !ZombiesPause.Paused
                                      && !ZombiesPause.IsMenuOpen() && !ZombiesGameOver.Active;
+
+        /// <summary>What decides whether our keys work right now (dev file "keys", debug lines).</summary>
+        internal static string Diag() =>
+            $"using {Using}: match {ZombiesMatch.Active}, loaded in {ZombiesMatch.LoadedIn}, editor {MapEditor.IsOpen}, controls page {_menuOpen}, " +
+            $"paused {ZombiesPause.Paused}, Esc menu {ZombiesPause.IsMenuOpen()}, game over {ZombiesGameOver.Active}, you {ZombiesDowned.Mine}";
 
         // EFT's wheel slows your walking: never in a zombies match (the wheel swaps guns, read in Tick)
         private static bool BlockSpeedWheel(ECommand command, ref InputNode.ETranslateResult __result)
@@ -335,8 +341,12 @@ namespace KennerZombies
             if (Time.time - _lastSwap < 0.25f)
                 return;
             var guns = Order.Select(s => me.InventoryController.Inventory.Equipment.GetSlot(s).ContainedItem as Weapon).Where(w => w != null).ToList();
+            // Nothing to swap to: the held gun's name shows again (user, 2026-11-26)
             if (guns.Count < 2)
+            {
+                ZombiesAmmo.ShowNameAgain();
                 return;
+            }
             int now = guns.IndexOf(me.HandsController?.Item as Weapon);
             Weapon next = guns[((now < 0 ? 0 : now + step) % guns.Count + guns.Count) % guns.Count];
             if (next == me.HandsController?.Item)
@@ -351,8 +361,13 @@ namespace KennerZombies
             _swapAt = Time.time;
             me.SetInHands(next, result =>
             {
-                if (result.Failed)
-                    ZombiesPlugin.Log.LogWarning($"Zombies controls: the swap to the {next.LocalizedName()} failed: {result.Error}");
+                if (!result.Failed)
+                    return;
+                ZombiesPlugin.Log.LogWarning($"Zombies controls: the swap to the {next.LocalizedName()} failed: {result.Error}");
+                // Refused outright (EFT: "skipped _completed", the hands stuck on an earlier change): rescued at once rather
+                // than after the wait (user, 2026-11-29: a hands bug, several swaps refused in a row, no gun for seconds)
+                if (_swapWanted == next)
+                    _swapAt = Time.time - SwapWait;
             });
         }
 
@@ -362,6 +377,9 @@ namespace KennerZombies
         // the wanted gun again; at most once every 10 s
         private static Weapon _swapWanted;
         private static float _swapAt, _swapRescuedAt = -100f;
+        // How long a swap may take before the hands are put away by force (a normal swap is well under a second), and how
+        // soon after one rescue another may start (was 3 s and 10 s)
+        private const float SwapWait = 1.5f, RescueEvery = 4f;
 
         private static void WatchSwap(Player me)
         {
@@ -372,20 +390,23 @@ namespace KennerZombies
                 _swapWanted = null;
                 return;
             }
-            if (Time.time - _swapAt < 3f || ZombiesPerks.Drinking || ZombiesDowned.GunIsAway || ZombiesGameOver.Active)
+            if (Time.time - _swapAt < SwapWait || ZombiesPerks.Drinking || ZombiesDowned.GunIsAway || ZombiesGameOver.Active)
                 return;
             Weapon want = _swapWanted;
             _swapWanted = null;
-            if (Time.time - _swapRescuedAt < 10f || want.CurrentAddress == null)
+            if (Time.time - _swapRescuedAt < RescueEvery || want.CurrentAddress == null)
                 return;
             _swapRescuedAt = Time.time;
-            ZombiesPlugin.Log.LogWarning($"Zombies controls: the swap to the {want.LocalizedName()} never happened in 3 s (hands: {me.HandsController?.GetType().Name} {me.HandsController?.Item?.LocalizedName()}): hands put away by force, drawn again");
+            ZombiesPlugin.Log.LogWarning($"Zombies controls: the swap to the {want.LocalizedName()} never happened in {SwapWait:0.0} s (hands: {me.HandsController?.GetType().Name} {me.HandsController?.Item?.LocalizedName()}): hands put away by force, drawn again");
             ZombiesPlugin.Instance.StartCoroutine(ZombiesReload.ForceDraw(me, want));
         }
 
         /// <summary>Each frame of a match: full walking speed, then our keys.</summary>
         private static bool _slowed;
         private static float _speedBefore = 1f;
+
+        /// <summary>The slap's stagger is on (ZombiesStance leaves the speed alone meanwhile).</summary>
+        public static bool Staggered => _slowed;
 
         public static void Tick(Player me)
         {
@@ -402,14 +423,17 @@ namespace KennerZombies
                 {
                     _slowed = true;
                     _speedBefore = m.CharacterMovementSpeed;
-                    me.ChangeSpeed(0.45f - m.CharacterMovementSpeed);
+                    ZombiesStance.OwnSpeed(me, 0.45f - m.CharacterMovementSpeed);
                 }
                 else if (!slow && _slowed)
                 {
                     _slowed = false;
-                    me.ChangeSpeed(_speedBefore - m.CharacterMovementSpeed);
+                    ZombiesStance.OwnSpeed(me, Mathf.Max(_speedBefore, 1f) - m.CharacterMovementSpeed);
                 }
             }
+            // Debug only (Detailed log): a grenade press that does nothing shows here whether our keys were off
+            if (Input.GetKeyDown(Key(Act.Grenade)))
+                ZombiesDebug.Log($"controls: grenade key down ({Diag()})");
             if (!Using)
                 return;
             bool up = ZombiesDowned.Mine == ZombiesDowned.State.Up;
@@ -462,9 +486,23 @@ namespace KennerZombies
             // The original's knife: one swing at a time, the hit on the swing, EFT's quick knife as the swing you see.
             // Repeatable (user, 2026-11-15: "can melee happen more repeatedly with the melee key"): a press during a swing
             // is kept and goes the moment the knife is free, and holding the key keeps swinging
-            if (Input.GetKeyDown(Key(Act.Melee)) || Input.GetKey(Key(Act.Melee)) && Time.time < _meleeQueuedUntil + 0.5f)
+            bool swipeStyle = ZombiesSwipe.Style == ZombiesSwipe.MeleeStyle.Swipe;
+            if (Input.GetKeyDown(Key(Act.Melee)) || !swipeStyle && Input.GetKey(Key(Act.Melee)) && Time.time < _meleeQueuedUntil + 0.5f)
                 _meleeQueuedUntil = Time.time + MeleeBuffer;
-            if (Time.time < _meleeQueuedUntil && ZombiesSwipe.TrySwing(me))
+            // The Swipe (the default): arms and gun gone, a knife swipes, they come back (ZombiesSwipe.TrySwipe). One press,
+            // one swipe (user, 2026-11-27: it double slashed and double lunged: a held key swung again)
+            if (swipeStyle)
+            {
+                if (Time.time < _meleeQueuedUntil && ZombiesSwipe.TrySwipe(me))
+                    _meleeQueuedUntil = -1f;
+            }
+            // The gun bash on its own, the gun never put away (ZombiesSwipe.TryBash)
+            else if (ZombiesSwipe.Arcade)
+            {
+                if (Time.time < _meleeQueuedUntil && ZombiesSwipe.TryBash(me))
+                    _meleeQueuedUntil = Input.GetKey(Key(Act.Melee)) ? Time.time : -1f;
+            }
+            else if (Time.time < _meleeQueuedUntil && ZombiesSwipe.TrySwing(me))
             {
                 _meleeQueuedUntil = Input.GetKey(Key(Act.Melee)) ? Time.time : -1f;
                 Send(me, ECommand.QuickKnifeKick);
@@ -533,6 +571,13 @@ namespace KennerZombies
             _selectOpen = true;
             _waiting = null;
             ZombiesUi.Sound("open");
+        }
+
+        /// <summary>Shut from outside (the ready-up banner's TAKE ME THERE).</summary>
+        public static void CloseNow()
+        {
+            if (_selectOpen)
+                ClosePage();
         }
 
         private static void ClosePage()

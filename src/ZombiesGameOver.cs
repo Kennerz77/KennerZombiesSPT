@@ -43,6 +43,9 @@ namespace KennerZombies
 
         private const float FallSeconds = 2.8f;
         private static bool _falling;
+
+        /// <summary>The red fall before the game over is playing.</summary>
+        public static bool Falling => _falling;
         private static float _fallStart;
 
         /// <summary>Going down into a game over: first the fall, seen from your own eyes (prone, the screen going red,
@@ -53,6 +56,7 @@ namespace KennerZombies
                 return;
             _falling = true;
             Finished = false;
+            ZombiesExfil.StopForGameOver();
             ZombiesPlugin.Instance.StartCoroutine(Fall(me, why));
         }
 
@@ -110,6 +114,7 @@ namespace KennerZombies
             if (_on != null || me == null)
                 return;
             Finished = false;
+            ZombiesVox.Hush();
             var go = new GameObject("Zombies_GameOver");
             DontDestroyOnLoad(go);
             _on = go.AddComponent<ZombiesGameOver>();
@@ -120,6 +125,8 @@ namespace KennerZombies
         {
             // The easter egg song stops: the game over plays its own (user, 2026-11-10)
             ZombiesRock.StopSong();
+            // So does the exfil's music, and its bars go (downed or dead mid-exfil: user, 2026-11-29)
+            ZombiesExfil.StopForGameOver();
             // No perk icons over the game over (an exfiled player still held theirs)
             ZombiesPerks.HideBeverageIcons();
             _player = me;
@@ -135,10 +142,28 @@ namespace KennerZombies
             if (_follow != null)
                 _follow.enabled = false;
             _camera = ZombiesInteraction.ActiveCamera?.transform;
+            // Your own body drawn whole for the shots: in first person EFT draws its head and torso as shadows only (the
+            // 2026-11-30 co-op test: your body lay there without them, your teammate's game showed it whole)
+            try
+            {
+                me.PlayerBody?.UpdatePlayerRenders(EPointOfView.ThirdPerson, me.Side);
+            }
+            catch (System.Exception e)
+            {
+                ZombiesDebug.Log($"game over: body not switched to third person ({e.Message})");
+            }
             MakeShots(me.Transform.position);
             Application.onBeforeRender += Pose;
             // The song, over everything (a pause or the loading's quiet never cuts it)
-            AudioClip clip = ZombiesWav.Load(System.IO.Path.Combine(ZombiesPlugin.Dir, "sounds"), "zm_gameover");
+            // The map's own game over song (<map>_gameover.wav beside its layout, the kit's Game over music) when it has
+            // one, else the mode's
+            AudioClip clip = null;
+            string layout = MapEditor.FileFor(ZombiesMatch.LocationHere);
+            string mapDir = string.IsNullOrEmpty(layout) ? null : System.IO.Path.GetDirectoryName(layout);
+            if (mapDir != null && System.IO.File.Exists(System.IO.Path.Combine(mapDir, ZombiesMatch.LocationHere + "_gameover.wav")))
+                clip = ZombiesWav.Load(mapDir, ZombiesMatch.LocationHere + "_gameover");
+            if (clip == null)
+                clip = ZombiesWav.Load(System.IO.Path.Combine(ZombiesPlugin.Dir, "sounds"), "zm_gameover");
             if (clip != null)
             {
                 _song = gameObject.AddComponent<AudioSource>();

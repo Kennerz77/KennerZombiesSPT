@@ -11,22 +11,47 @@ namespace KennerZombies
     /// </summary>
     internal static class ZombiesGrenadeIndicator
     {
-        private const float Range = 10f;
-        private static readonly List<Grenade> Live = new List<Grenade>();
+        // About the blast's reach (18 m showed grenades far away: user, 2026-11-26), fading out towards the edge
+        private const float Range = 9f;
+        private static readonly List<Transform> Live = new List<Transform>();
+        // Each one's picture (a flashbang shows the flashbang, a Widow's grenade its own); none: the M67's
+        private static readonly Dictionary<Transform, Texture2D> Pictures = new Dictionary<Transform, Texture2D>();
         private static GUIStyle _arrow;
 
         /// <summary>A grenade's fuse started (thrown): watch it.</summary>
         public static void Thrown(Grenade g)
         {
-            if (g != null && !Live.Contains(g))
-                Live.Add(g);
+            if (g == null)
+                return;
+            Track(g.transform);
+            Pictures[g.transform] = ZombiesGrenades.PictureOf(g);
         }
 
-        public static void Clear() => Live.Clear();
+        /// <summary>Anything else that blows up shown the same way while it's there (the War Machine's M67s, ZombiesWarMachine).</summary>
+        public static void Track(Transform t)
+        {
+            if (t != null && !Live.Contains(t))
+                Live.Add(t);
+        }
+
+        public static void Clear()
+        {
+            Live.Clear();
+            Pictures.Clear();
+        }
 
         public static void Draw()
         {
-            Live.RemoveAll(g => g == null || !g.gameObject.activeInHierarchy);
+            Live.RemoveAll(t => t == null || !t.gameObject.activeInHierarchy);
+            if (Pictures.Count > Live.Count)
+            {
+                var gone = new List<Transform>();
+                foreach (Transform t in Pictures.Keys)
+                    if (t == null || !Live.Contains(t))
+                        gone.Add(t);
+                foreach (Transform t in gone)
+                    Pictures.Remove(t);
+            }
             if (Live.Count == 0)
                 return;
             Camera cam = ZombiesInteraction.ActiveCamera;
@@ -40,9 +65,9 @@ namespace KennerZombies
                 _arrow = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
             _arrow.fontSize = Mathf.RoundToInt(22f * s);
             Matrix4x4 before = GUI.matrix;
-            foreach (Grenade g in Live)
+            foreach (Transform g in Live)
             {
-                Vector3 to = g.transform.position - cam.transform.position;
+                Vector3 to = g.position - cam.transform.position;
                 float d = to.magnitude;
                 if (d > Range)
                     continue;
@@ -52,11 +77,12 @@ namespace KennerZombies
                 Vector2 at = centre + dir * ring;
                 float near = 1f - Mathf.Clamp01((d - 1f) / (Range - 1f));
                 float pulse = 0.75f + 0.25f * Mathf.Sin(Time.time * Mathf.Lerp(5f, 14f, near));
-                float alpha = Mathf.Lerp(0.3f, 0.8f, near) * pulse;
+                float alpha = Mathf.Lerp(0.2f, 0.9f, near) * pulse;
                 GUI.color = new Color(1f, 1f, 1f, alpha);
                 var box = new Rect(at.x - size * 0.5f, at.y - size * 0.5f, size, size);
-                if (picture != null)
-                    GUI.DrawTexture(box, picture, ScaleMode.ScaleToFit);
+                Texture2D own = Pictures.TryGetValue(g, out Texture2D p) && p != null ? p : picture;
+                if (own != null)
+                    GUI.DrawTexture(box, own, ScaleMode.ScaleToFit);
                 else
                     GUI.Label(box, "●", _arrow);
                 // The arrow just outside the picture, pointing out at the grenade

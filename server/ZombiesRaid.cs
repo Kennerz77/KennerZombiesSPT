@@ -164,6 +164,15 @@ public class ZombiesRaidHook(ISptLogger<ZombiesRaidHook> logger, ProfileHelper p
         {
             logger.Error($"[Zombies] Zombies map bot hook failed: other mods' bosses and waves may reach zombies maps. {e.GetBaseException().Message}");
         }
+        try
+        {
+            new ZombiesQuietPartyLogPatch().Enable();
+        }
+        catch (Exception e)
+        {
+            // Harmless: the party's check-ins are just logged by SPT as before
+            logger.Warning($"[Zombies] Party log filter not set ({e.GetBaseException().Message}): SPT logs each /kzm/party check-in");
+        }
         return Task.CompletedTask;
     }
 }

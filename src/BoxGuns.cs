@@ -211,7 +211,9 @@ namespace KennerZombies
         }
 
         /// <summary>Any item's world model (its bundles loaded first), still, with nothing on it colliding; null if it couldn't be made.</summary>
-        public static IEnumerator MakeItemModel(Item item, Action<GameObject> done)
+        /// <param name="paintPooled">Called with the game's own model before the copy is taken (true) and after (false):
+        /// a painter that needs its part views (the PaP camo preview) works on it there</param>
+        public static IEnumerator MakeItemModel(Item item, Action<GameObject> done, Action<GameObject, bool> paintPooled = null)
         {
             Task bundles = EasyAssetsExtensions.WaitForAllBundlesJob(item.GetAllBundleTokens(), () => { }, CancellationToken.None, null);
             while (!bundles.IsCompleted)
@@ -225,9 +227,31 @@ namespace KennerZombies
             // and EFT reuses its pooled objects, so a kept pooled model ended up under another item's picture (an
             // RGD-5 at Prapor's showed our zombies SV-98 build, user 2026-11-09). The copy is made switched off (no
             // script wakes) and keeps only what draws: every script on it is taken off
+            if (paintPooled != null)
+            {
+                try
+                {
+                    paintPooled(pooled, true);
+                }
+                catch (Exception e)
+                {
+                    ZombiesPlugin.Log.LogWarning($"Zombies: {item.LocalizedName()} not painted ({e.Message})");
+                }
+            }
             bool wasActive = pooled.activeSelf;
             pooled.SetActive(false);
             GameObject go = UnityEngine.Object.Instantiate(pooled);
+            if (paintPooled != null)
+            {
+                try
+                {
+                    paintPooled(pooled, false);
+                }
+                catch
+                {
+                    // Left painted: the PaP mod repaints pooled models from their real state when next used
+                }
+            }
             go.name = pooled.name.Replace("(Clone)", "") + " (zombies copy)";
             pooled.SetActive(wasActive);
             try
@@ -239,14 +263,27 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogWarning($"Zombies: {item.LocalizedName()}'s pooled model couldn't go back ({e.Message}); destroyed");
                 UnityEngine.Object.Destroy(pooled);
             }
-            foreach (MonoBehaviour script in go.GetComponentsInChildren<MonoBehaviour>(true))
+            // Last first: a script another one needs can't go before it (a scope's ScopeZoomHandler is needed by its
+            // ScopeSmoothCameraData: taken in order it stayed, "Can't remove", and woke with nothing to work on, a
+            // NullReferenceException in its Awake on every scoped box gun, 2026-11-24 log). A second pass for any left
+            for (int pass = 0; pass < 2; pass++)
             {
-                try
+                MonoBehaviour[] scripts = go.GetComponentsInChildren<MonoBehaviour>(true);
+                if (scripts.Length == 0)
+                    break;
+                for (int i = scripts.Length - 1; i >= 0; i--)
                 {
-                    UnityEngine.Object.DestroyImmediate(script);
-                }
-                catch
-                {
+                    // PaP's projected-camo marker stays: without it the copy wears no camo (user, 2026-11-26: "cant see
+                    // them in preview at all")
+                    if (scripts[i] != null && scripts[i].GetType().Name == "PaPProjected")
+                        continue;
+                    try
+                    {
+                        UnityEngine.Object.DestroyImmediate(scripts[i]);
+                    }
+                    catch
+                    {
+                    }
                 }
             }
             foreach (Collider c in go.GetComponentsInChildren<Collider>(true))
@@ -310,6 +347,15 @@ namespace KennerZombies
                 if (mesh == null)
                     continue;
                 Bounds local = mesh.bounds;
+                // A skinned mesh's vertices sit where its bones put them, not in its bind pose under the renderer: that box
+                // came out far too big and off to one side (the M67: 4x the grenade, its wall buy left inside the wall,
+                // user 2026-11-29). Its posed shape, baked, in the renderer's space
+                if (r is SkinnedMeshRenderer skinned)
+                {
+                    Bounds? posed = PosedBounds(skinned);
+                    if (posed.HasValue)
+                        local = posed.Value;
+                }
                 Matrix4x4 m = r.transform.localToWorldMatrix;
                 for (int c = 0; c < 8; c++)
                 {
@@ -325,6 +371,31 @@ namespace KennerZombies
                 }
             }
             return any ? bounds : new Bounds(go.transform.position, Vector3.one * 0.3f);
+        }
+
+        private static Mesh _baked;
+
+        // A skinned mesh as its bones pose it now, in its renderer's own space (BakeMesh puts the vertices there, scale
+        // left out: localToWorldMatrix adds it back); null if it can't be baked
+        private static Bounds? PosedBounds(SkinnedMeshRenderer smr)
+        {
+            try
+            {
+                if (_baked == null)
+                    _baked = new Mesh { name = "kz_bounds_bake" };
+                smr.BakeMesh(_baked, false);
+                Vector3[] v = _baked.vertices;
+                if (v.Length == 0)
+                    return null;
+                var b = new Bounds(v[0], Vector3.zero);
+                for (int i = 1; i < v.Length; i++)
+                    b.Encapsulate(v[i]);
+                return b;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 }

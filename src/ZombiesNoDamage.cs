@@ -39,7 +39,8 @@ namespace KennerZombies
             if (p.IsAI)
                 return true;
             __result = 0f;
-            if (damageInfo.DamageType == EDamageType.Fall && p.IsYourPlayer && Time.time - _fellAt > 0.5f)
+            // PHD Flopper: a fall doesn't knock you either (no slow walk, no red: user, 2026-11-27)
+            if (damageInfo.DamageType == EDamageType.Fall && p.IsYourPlayer && Time.time - _fellAt > 0.5f && !ZombiesPhd.Has)
                 Fell(p, damage);
             return false;
         }

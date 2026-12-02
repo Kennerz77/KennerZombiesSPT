@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -57,7 +57,7 @@ namespace KennerZombies
         private const float PickUpReach = 0.8f, BlinkFor = 6f, Float = 1.0f;
 
         private static ConfigEntry<bool> _on;
-        private static ConfigEntry<float> _chance, _size, _glow, _glowRange, _lasts, _timed, _kissChance, _goldGlow, _haloSize, _iconSize, _iconUp;
+        private static ConfigEntry<float> _chance, _size, _glow, _glowRange, _lasts, _timed, _kissChance, _kissAnyChance, _goldGlow, _haloSize, _iconSize, _iconUp;
         private static ConfigEntry<bool> _showBanner;
         private static ConfigEntry<int> _perRound;
         private static readonly Dictionary<Kind, float> Until = new Dictionary<Kind, float>();
@@ -123,8 +123,14 @@ namespace KennerZombies
             _lasts = config.Bind(s, "Stays for (s)", 26f, new ConfigDescription("Blinking at the end.", new AcceptableValueRange<float>(5f, 120f), Attr(93)));
             _timed = config.Bind(s, "Timed ones last (s)", 30f, new ConfigDescription("Insta-Kill, Double Points, Fire Sale.",
                 new AcceptableValueRange<float>(5f, 120f), Attr(92)));
-            _kissChance = config.Bind(s, "Widows kiss chance (%)", 20f, new ConfigDescription(
+            // Relatively common, more so off webbed zombies (user, 2026-11-30); keys renamed so an old saved 20 doesn't stay
+            // user, 2026-11-30 (later): webbed kills dropped them "way too commonly" (35%, webs now hold 20 s), other kills a
+            // touch more often; at most KissPerRound a round in all. Keys renamed again so the saved 35 / 4 don't stay
+            _kissChance = config.Bind(s, "Widows kiss: webbed kill chance (%)", 8f, new ConfigDescription(
                 "The chance a zombie killed in a Widow's Wine web drops a kiss (a grenade back).", new AcceptableValueRange<float>(0f, 100f), Attr(91)));
+            _kissAnyChance = config.Bind(s, "Widows kiss: any kill chance (%)", 5f, new ConfigDescription(
+                "The chance any other zombie killed by a player with Widow's Wine drops a kiss (at most 4 kisses a round in all).",
+                new AcceptableValueRange<float>(0f, 100f), Attr(91)));
             int order = 90;
             foreach (Def d in Defs.Where(d => d.Rarity > 0))
                 d.Weight = config.Bind(s, $"Rarity: {Name(d)}", d.Rarity, new ConfigDescription(
@@ -183,9 +189,20 @@ namespace KennerZombies
             _thisRound = 0;
             _killsThisRound = 0;
             _kissesThisRound = 0;
+            _kissPlainThisRound = 0;
         }
 
-        private static int _killsThisRound, _kissesThisRound;
+        private static int _killsThisRound, _kissesThisRound, _kissPlainThisRound;
+        private const int KissPlainPerRound = 3, KissPerRound = 4;
+
+        // The killer has Widow's Wine: the host itself, or a teammate (their Widow's Wine comes over the net: ZombiesWidow)
+        private static bool KillerHasWidow(IPlayer aggressor)
+        {
+            string id = aggressor?.ProfileId;
+            if (string.IsNullOrEmpty(id))
+                return false;
+            return id == Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId ? ZombiesPerks.Has("widow") : ZombiesWidow.HasWidow(id);
+        }
 
         // Our own dice for the drop rolls (user, 2026-11-10: in player-hosted Fika drops came about every other kill).
         // EFT reseeds Unity's shared Random on shots (MalfunctionRandom: Random.InitState(seed + n), kept the same on
@@ -215,10 +232,19 @@ namespace KennerZombies
                 if (!ZombiesRounds.Inside(victim.AIData?.BotOwner))
                     return;
                 _killsThisRound++;
-                if (ZombiesWidow.Webbed(victim.AIData?.BotOwner) && Roll100() < _kissChance.Value)
+                if (_kissesThisRound < KissPerRound && ZombiesWidow.Webbed(victim.AIData?.BotOwner) && Roll100() < _kissChance.Value * ZombiesWidow.KissFactor(victim.AIData?.BotOwner))
                 {
                     _kissesThisRound++;
-                    ZombiesPlugin.Log.LogInfo($"Zombies power-ups: Widows kiss rolled (webbed kill {_killsThisRound} of round {ZombiesRounds.Round}, {_kissChance.Value}%, not capped)");
+                    ZombiesPlugin.Log.LogInfo($"Zombies power-ups: Widows kiss rolled (webbed kill {_killsThisRound} of round {ZombiesRounds.Round}, {_kissChance.Value}%, {_kissesThisRound} of {KissPerRound} this round)");
+                    Drop(Kind.WidowsKiss, at);
+                    return;
+                }
+                // The original: "sometimes when a zombie is killed" by a player with Widow's Wine, webbed or not
+                if (_kissesThisRound < KissPerRound && _kissPlainThisRound < KissPlainPerRound && KillerHasWidow(aggressor) && Roll100() < _kissAnyChance.Value)
+                {
+                    _kissesThisRound++;
+                    _kissPlainThisRound++;
+                    ZombiesPlugin.Log.LogInfo($"Zombies power-ups: Widows kiss rolled (kill {_killsThisRound} of round {ZombiesRounds.Round} by a Widow's Wine player, {_kissAnyChance.Value}%)");
                     Drop(Kind.WidowsKiss, at);
                     return;
                 }
@@ -281,7 +307,7 @@ namespace KennerZombies
             }
         }
 
-        private static void DropInFront(Kind? kind)
+        internal static void DropInFront(Kind? kind)
         {
             Player me = Singleton<GameWorld>.Instance?.MainPlayer;
             if (!ZombiesMatch.Active || me == null)
@@ -380,17 +406,21 @@ namespace KennerZombies
                 ball.transform.localScale = Vector3.one * (_size?.Value ?? 0.5f) * 0.6f;
                 ball.GetComponent<Renderer>().sharedMaterial = GlowMaterial;
             }
+            // The Widow's Kiss (user, 2026-11-26): small, glowing blue, and seen only by players with Widow's Wine (the
+            // others' games keep it hidden, so the host can still hand it to the one who takes it)
+            bool kiss = kind == Kind.WidowsKiss;
             if ((_haloSize?.Value ?? 1.8f) > 0f)
-                AddHalo(go);
+                AddHalo(go, kiss);
             Light light = new GameObject("Glow").AddComponent<Light>();
             light.transform.SetParent(go.transform, false);
             light.type = LightType.Point;
-            light.color = new Color(0.45f, 1f, 0.3f);
+            light.color = kiss ? new Color(0.3f, 0.6f, 1f) : new Color(0.45f, 1f, 0.3f);
             light.intensity = _glow?.Value ?? 0.8f;
             light.range = _glowRange?.Value ?? 3.5f;
             light.shadows = LightShadows.None;
+            // A Widow's Kiss makes no sound of its own (no hum, no spawn sting): only its pickup (user, 2026-11-30)
             AudioSource hum = go.AddComponent<AudioSource>();
-            hum.clip = ZombiesSounds.Clip("zm_pu_loop");
+            hum.clip = kiss ? null : ZombiesSounds.Clip("zm_pu_loop");
             hum.loop = true;
             hum.spatialBlend = 1f;
             hum.rolloffMode = AudioRolloffMode.Linear;
@@ -399,13 +429,21 @@ namespace KennerZombies
             hum.volume = 0.6f * ZombiesSounds.Volume(ZombiesSounds.Group.PowerUps);
             if (hum.clip != null)
                 hum.Play();
-            ZombiesSounds.At("zm_pu_spawn", go.transform.position, 1f, 30f);
+            if (!kiss)
+                ZombiesSounds.At("zm_pu_spawn", go.transform.position, 1f, 30f);
             PowerUpDrop drop = go.AddComponent<PowerUpDrop>();
             drop.Id = id;
             drop.Kind = kind;
             drop.Born = Time.time;
             drop.Lasts = _lasts?.Value ?? 26f;
-            go.transform.localScale = Vector3.one * (def.Scale?.Value ?? 1f);
+            go.transform.localScale = Vector3.one * (def.Scale?.Value ?? 1f) * (kiss ? 0.6f : 1f);
+            if (kiss && (ZombiesNet.Headless || !ZombiesPerks.Has("widow")))
+            {
+                foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                    r.enabled = false;
+                light.enabled = false;
+                hum.Stop();
+            }
             Drops.Add(drop);
             ZombiesPlugin.Log.LogInfo($"Zombies power-ups: {Name(def)} dropped");
         }
@@ -475,10 +513,11 @@ namespace KennerZombies
         }
 
         private static Texture2D _haloTexture;
-        private static Material _haloMaterial;
+        private static Material _haloMaterial, _blueHalo;
 
-        // The soft green glow round it (the original's halo): a camera-facing quad, brightest in the middle
-        private static void AddHalo(GameObject on)
+        // The soft green glow round it (the original's halo): a camera-facing quad, brightest in the middle; a Widow's
+        // Kiss's is blue
+        private static void AddHalo(GameObject on, bool blue = false)
         {
             if (_haloMaterial == null)
             {
@@ -494,13 +533,15 @@ namespace KennerZombies
                 _haloTexture.Apply();
                 _haloMaterial = new Material(Shader.Find("Sprites/Default")) { mainTexture = _haloTexture, color = new Color(0.35f, 1f, 0.3f, 0.55f) };
             }
+            if (_blueHalo == null)
+                _blueHalo = new Material(_haloMaterial) { color = new Color(0.3f, 0.55f, 1f, 0.6f) };
             GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
             UnityEngine.Object.Destroy(quad.GetComponent<Collider>());
             quad.name = "Halo";
             quad.transform.SetParent(on.transform, false);
             quad.transform.localScale = Vector3.one * (_size?.Value ?? 1.25f) * (_haloSize?.Value ?? 1.8f);
             Renderer r = quad.GetComponent<Renderer>();
-            r.sharedMaterial = _haloMaterial;
+            r.sharedMaterial = blue ? _blueHalo : _haloMaterial;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
             quad.AddComponent<FaceCamera>();
@@ -545,6 +586,9 @@ namespace KennerZombies
                         Drops.Remove(d);
                         continue;
                     }
+                    // A Widow's Kiss is only for a player with Widow's Wine (user, 2026-11-26)
+                    if (d.Kind == Kind.WidowsKiss && !ZombiesPerks.Has("widow"))
+                        continue;
                     Vector3 at = d.transform.position;
                     if (Vector2.Distance(new Vector2(at.x, at.z), new Vector2(p.x, p.z)) <= PickUpReach && Mathf.Abs(at.y - Float - p.y) < 2f)
                     {
@@ -630,6 +674,15 @@ namespace KennerZombies
         {
             if (me != null && by == me.ProfileId)
             {
+                // Yours: the power-up challenges count it
+                if (ZombiesMatch.Active)
+                {
+                    ZombiesStats.Mine.PowerUps++;
+                    if (kind == Kind.Nuke)
+                        ZombiesStats.Mine.Nukes++;
+                    else if (kind == Kind.MaxAmmo)
+                        ZombiesStats.Mine.MaxAmmos++;
+                }
                 string line = kind switch
                 {
                     Kind.MaxAmmo => "powerup_ammo", Kind.InstaKill => "powerup_insta", Kind.Nuke => "powerup_nuke",
@@ -707,7 +760,8 @@ namespace KennerZombies
                 }
                 yield break;
             }
-            List<BotOwner> doomed = ZombiesRounds.Zombies.Where(z => z != null && !z.IsDead).ToList();
+            // Never the Turned zombie: it's on the players' side
+            List<BotOwner> doomed = ZombiesRounds.Zombies.Where(z => z != null && !z.IsDead && !ZombiesAltAmmo.IsTurned(z)).ToList();
             ZombiesPlugin.Log.LogInfo($"Zombies power-ups: nuke, {doomed.Count} zombie(s)");
             yield return new WaitForSeconds(0.6f);
             foreach (BotOwner z in doomed.OrderBy(_ => UnityEngine.Random.value))

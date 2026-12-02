@@ -266,7 +266,7 @@ namespace KennerZombies
             }
             ZombiesPlugin.Log.LogInfo($"Zombies loadout: giving the {starter.Name}");
             Step(0.65f, $"Loading the {starter.Name}");
-            yield return BoxGive.Give(starter, player);
+            yield return BoxGive.Give(starter, player, rack: false);
             Step(0.85f, "Chambering a round");
             // The original's start: the slide racked (EFT's reload did it, the cock you hear), then 7 in the mag + 1 chambered = 8
             if (player.HandsController?.Item is Weapon started)

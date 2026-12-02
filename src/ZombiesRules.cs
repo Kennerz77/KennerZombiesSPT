@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using EFT;
+using EFT.InventoryLogic;
 using EFT.Ballistics;
 using EFT.HealthSystem;
 using HarmonyLib;
@@ -192,7 +193,11 @@ namespace KennerZombies
                     // The damage is taken by position (__0): Fika's ObservedPlayer names it "DamageInfo", EFT "damageInfo".
                     // One method that won't patch is skipped, never the rest (nor the match set-up after it)
                     string prefix;
-                    if (m.Name == nameof(Player.ApplyShot) && m.ReturnType != typeof(void))
+                    // ApplyClientShot: Fika's own, which a joined player's bullets go through instead of ApplyShot
+                    // (ObservedClientBridge). Not hooked, every joined player's bullet skipped all of this: Double Tap,
+                    // Deadshot, the Lab's bullet upgrades, alternate ammo, the hit marker (user, 2026-12-01, asking
+                    // whether Blast Furnace works: it only ever did for the host)
+                    if ((m.Name == nameof(Player.ApplyShot) || m.Name == "ApplyClientShot") && m.ReturnType == typeof(PlayerHitInfo))
                         prefix = nameof(NoFriendlyShot);
                     else if (m.Name == nameof(Player.ApplyDamageInfo))
                         prefix = nameof(NoFriendlyDamage);
@@ -280,7 +285,10 @@ namespace KennerZombies
                 // calls): only the first counts. The knife's flat 150 came off three times (a round 1-3 zombie dropped
                 // to one stab, +10 points thrice) and every bullet paid its 10 points several times (the user's bugs.mp4)
                 if (SameHit(target, damageInfo))
-                    return false;
+                    return ZombiesAltAmmo.Immune(target) && from != null && !ZombiesTeam.IsZombieSource(from);
+                // A Turned zombie is on the players' side: nothing of theirs hurts it, no points, no hit marker
+                if (from != null && !ZombiesTeam.IsZombieSource(from) && ZombiesAltAmmo.Immune(target))
+                    return true;
                 // A blast reaches every body part of every zombie in it, each its own hit: only the first part of
                 // each zombie counts (the Ray Gun paid ~14 x 10 points a shot and would land its splash as often:
                 // user, 2026-11-09); the other parts' hits are dropped
@@ -301,18 +309,21 @@ namespace KennerZombies
                 // shooting it meanwhile farmed points (user, 2026-11-17). The host holds the shock; it pays every hit point
                 bool shocked = ZombiesShock.Shocked(target.AIData?.BotOwner);
                 if (from != null && !from.IsYourPlayer && ZombiesNet.IsHost && ZombiesNet.Online && target.HealthController?.IsAlive == true
-                    && !ZombiesTeam.IsZombieSource(from) && !shocked)
+                    && !ZombiesTeam.IsZombieSource(from) && !shocked && !_relaying)
                     ZombiesNet.HitBy(from.ProfileId);
                 if (from != null && from.IsYourPlayer && target.HealthController?.IsAlive == true)
                 {
                     // Offline or the host: your own 10 points here; a Fika client gets them from the host
                     if ((!ZombiesNet.Online || ZombiesNet.IsHost) && !shocked)
                         ZombiesStats.Hit();
-                    // PHD Flopper: the knife blows up round the zombie now and then
-                    if (damageInfo.DamageType == EDamageType.Melee)
-                        ZombiesPhd.KnifeHit(Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer, damageInfo.HitPoint, damageInfo.Weapon);
-                    // The shooter's perks go into the damage (sent to the host as it is, with Fika)
-                    damageInfo.Damage *= ZombiesPerks.DamageFactor;
+                    // A small X in the crosshair (no sound): the hit landed (crawlers' low bodies are hard to read)
+                    if (damageInfo.DamageType != EDamageType.Melee)
+                        ZombiesFireMode.MarkHit(false);
+                    // The shooter's perks and their Lab upgrades go into the damage (sent to the host as it is, with Fika);
+                    // never on a wonder weapon (ZombiesPerkTree.Damage)
+                    damageInfo.Damage *= ZombiesPerkTree.Damage(damageInfo, target);
+                    // Punch Through, Chain Shot, Lucky Shot, Executioner, Chain Reaction
+                    ZombiesPerkTree.AfterHit(target, damageInfo);
                     // Deadshot: every bullet lands as a headshot (the head's bonus, wherever it hit)
                     if (ZombiesPerks.EveryHitHead && damageInfo.DamageType != EDamageType.Melee && damageInfo.DamageType != EDamageType.Explosion
                         && damageInfo.DamageType != EDamageType.GrenadeFragment)
@@ -320,6 +331,14 @@ namespace KennerZombies
                         EBodyPart at = damageInfo.HittedBallisticCollider is BodyPartCollider part ? part.BodyPartType : EBodyPart.Stomach;
                         if (at != EBodyPart.Head)
                             damageInfo.Damage *= ZombiesHealth.HeadBonus / (at == EBodyPart.Chest ? 1.2f : 1f);
+                    }
+                    // A joined player's hit Fika can't carry (it sends 0 to 1000): the whole of it to the host in our own
+                    // message, and Fika's copy next to nothing (its 10 points still come with it). Grenades, shells and PHD's
+                    // blasts past round ~5 were cut to 600 of a zombie's health that way (2026-12-02; alternate ammo the day before)
+                    if (ZombiesNet.Online && !ZombiesNet.IsHost && damageInfo.Damage > RelayOver && target.HealthController?.IsAlive == true)
+                    {
+                        Relay(target, damageInfo);
+                        damageInfo.Damage = 0.01f;
                     }
                 }
                 // The zombie's health pool, where the zombies live (solo, or the host for everyone's hits)
@@ -338,6 +357,104 @@ namespace KennerZombies
             if (from != null && !from.IsAI && ZombiesDebug.FriendlyFireOff?.Value == false)
                 return false;
             return true;
+        }
+
+        // ---------- Hits too big for Fika ----------
+
+        private const float RelayOver = 990f;
+        private const string RelayChannel = "kz_bighit";
+        private static bool _relaying, _relayListening;
+
+        private static void Relay(Player zombie, DamageInfo hit)
+        {
+            try
+            {
+                EBodyPart part = hit.HittedBallisticCollider is BodyPartCollider c ? c.BodyPartType : HitPart ?? EBodyPart.Chest;
+                using (var ms = new System.IO.MemoryStream())
+                using (var w = new System.IO.BinaryWriter(ms))
+                {
+                    w.Write(zombie.ProfileId);
+                    w.Write(hit.Damage);
+                    w.Write((int)hit.DamageType);
+                    w.Write((int)part);
+                    w.Write(hit.HitPoint.x);
+                    w.Write(hit.HitPoint.y);
+                    w.Write(hit.HitPoint.z);
+                    w.Write(hit.Weapon?.Id.ToString() ?? "");
+                    w.Flush();
+                    ZombiesNet.SendMod(RelayChannel, ms.ToArray());
+                }
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"big hit not sent: {e.Message}");
+            }
+        }
+
+        /// <summary>The host lands the joined players' hits too big for Fika (heard once).</summary>
+        internal static void ListenRelay()
+        {
+            if (_relayListening)
+                return;
+            _relayListening = true;
+            ZombiesNet.ListenMod(RelayChannel, (from, data) =>
+            {
+                if (!ZombiesNet.IsHost || !ZombiesMatch.Active || data == null || ZombiesPlugin.Instance == null)
+                    return;
+                ZombiesPlugin.Instance.StartCoroutine(Land(from, data));
+            });
+        }
+
+        // A frame later: nothing is sent while a message is being applied (ZombiesNet's no-echo rule), and the points and
+        // kill are messages
+        private static System.Collections.IEnumerator Land(string from, byte[] data)
+        {
+            yield return null;
+            try
+            {
+                using (var r = new System.IO.BinaryReader(new System.IO.MemoryStream(data)))
+                {
+                    string id = r.ReadString();
+                    float damage = r.ReadSingle();
+                    var type = (EDamageType)r.ReadInt32();
+                    var part = (EBodyPart)r.ReadInt32();
+                    var at = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    string weaponId = r.ReadString();
+                    GameWorld world = Comfort.Common.Singleton<GameWorld>.Instance;
+                    Player zombie = world?.AllAlivePlayersList.FirstOrDefault(p => p.ProfileId == id);
+                    if (zombie == null || !ZombiesTeam.IsZombie(zombie) || zombie.HealthController?.IsAlive != true)
+                        yield break;
+                    var bridge = world.GetAlivePlayerBridgeByProfileID(from);
+                    EFT.InventoryLogic.Item weapon = string.IsNullOrEmpty(weaponId) || !(bridge?.iPlayer is Player shooter) ? null
+                        : shooter.InventoryController?.Inventory?.Equipment?.GetAllItems().FirstOrDefault(i => i.Id.ToString() == weaponId);
+                    var info = new DamageInfo
+                    {
+                        DamageType = type,
+                        Damage = damage,
+                        Direction = Vector3.down,
+                        HitPoint = at,
+                        HitNormal = Vector3.up,
+                        MasterOrigin = at,
+                        Player = bridge,
+                        Weapon = weapon,
+                        BodyPartColliderType = EBodyPartColliderType.RibcageUp,
+                    };
+                    // Its 10 points came with Fika's own copy of the hit
+                    _relaying = true;
+                    try
+                    {
+                        zombie.ApplyDamageInfo(info, part, EBodyPartColliderType.RibcageUp, 0f);
+                    }
+                    finally
+                    {
+                        _relaying = false;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"big hit not landed: {e.Message}");
+            }
         }
 
         // The body part EFT passes beside the hit (2nd argument of ApplyShot / ApplyDamageInfo): a teammate's hit on

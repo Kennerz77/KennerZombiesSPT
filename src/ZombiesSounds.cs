@@ -20,7 +20,7 @@ namespace KennerZombies
 
         // ---------- Volumes (F12 "2. Zombies sounds") ----------
 
-        public enum Group { Power, Doors, Barricades, Zombies, PowerUps, Purchases, PackAPunch, Widow, Lore, Ambience, Rounds, Loading, GameOver, EasterEgg, FireSale, Monkey }
+        public enum Group { Power, Doors, Barricades, Zombies, PowerUps, Purchases, PackAPunch, Widow, Lore, Ambience, Rounds, Loading, GameOver, EasterEgg, FireSale, Monkey, Levers }
 
         /// <summary>F12's music section: every song and music track of the mode in one place (the user, 2026-11-08).</summary>
         public const string MusicSection = "2b. Zombies music";
@@ -41,6 +41,10 @@ namespace KennerZombies
                 "How far a perk machine's jingle, sting and sparks carry (and how near you must be for a jingle to play at all).",
                 new AcceptableValueRange<float>(3f, 40f), new ZombiesPlugin.ConfigurationManagerAttributes { Order = 94 }));
             Groups[Group.Power] = config.Bind(section, "Power switch", 0.35f, Range("The power coming on: the switch, the surge and the lights' hum.", 99));
+            // The levers had no volume of their own: the power switch's pull sat in "Power switch" (0.35) under the surge, the
+            // exfil lever in "Zombies" with a quiet file (user, 2026-11-29: "the power switch and exfil levers still dont make
+            // a lever pulling/pushing sound")
+            Groups[Group.Levers] = config.Bind(section, "Levers and switches", 1f, Range("Pulling the power switch and the exfil lever (and the lever going back).", 99));
             Groups[Group.Doors] = config.Bind(section, "Doors and debris", 0.497f, Range("Doors sliding open and debris clearing, with the lightning and slam.", 98));
             Groups[Group.Barricades] = config.Bind(section, "Barricades", 0.8f, Range("Boards torn off and slammed back on.", 97));
             Groups[Group.Zombies] = config.Bind(section, "Zombies", 0.848f, Range("Zombies rising out of the dirt.", 96));
@@ -183,6 +187,8 @@ namespace KennerZombies
         // Which group a sound is in, by its name
         private static Group GroupOf(string name)
         {
+            if (name.StartsWith("zm_power_lever") || name.StartsWith("zm_exfil_lever"))
+                return Group.Levers;
             if (name.StartsWith("zm_power"))
                 return Group.Power;
             if (name.StartsWith("zm_door") || name.StartsWith("zm_debris"))
@@ -279,7 +285,15 @@ namespace KennerZombies
             s.minDistance = 1.5f;
             s.maxDistance = range;
             s.volume = volume * Volume(GroupOf(name));
+            // Unity plays only so many voices at once and drops the lowest priority (0 = highest) to a silent "virtual" one:
+            // at the default 128 the levers were the ones dropped in a busy match (user, 2026-11-29: "levers still dont
+            // have the sound"). The mode's world sounds above the default, the levers above everything
+            bool lever = GroupOf(name) == Group.Levers;
+            s.priority = lever ? 8 : 64;
             s.Play();
+            // Alternate ammo's too with the detailed log on (dev builds): whether a teammate's game really plays them
+            if (lever || ZombiesDebug.Detailed?.Value == true && name.StartsWith("zm_aat_"))
+                ZombiesHeadAudio.Report(s, name);
             UnityEngine.Object.Destroy(go, clip.length + 0.1f);
         }
 

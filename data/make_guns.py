@@ -7,7 +7,7 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Mag size by class (user, 2026-11-01): ARs and SMGs 30 whatever mag is fitted, snipers 10, LMGs 75. Pistols and
-# shotguns keep their own (not ruled yet). G36C burst only (PaP'd too). MDR 30 (PaP 45, the user 2026-11-10); VSK-94 keeps its real 20 (PaP 30): balanced by damage per bullet, not mag size. Wall prices come with the points system. SA58 mag 20 (PaP 30); MP5 always full auto. PaP mags: ARs 45, SMGs 50, LMGs 100, snipers 15, pistols double, shotguns +50% (own overrides: M1911 16, Glock 33, MP-43 2, Saiga 10, War Machine 6). Reserve 4x mag, PaP'd 5x.
+# shotguns keep their own (not ruled yet). G36C burst only (PaP'd too). MDR 30 (PaP 45, the user 2026-11-10); VSK-94 keeps its real 20 (PaP 30): balanced by damage per bullet, not mag size. Wall prices come with the points system. SA58 mag 20 (PaP 30); MP5 always full auto. PaP mags: ARs 45, SMGs 50, LMGs 100, snipers 15, pistols double, shotguns +50% (own overrides: M1911 16, Glock 36, MP-43 2, Saiga 10, War Machine 6). Reserve 4x mag, PaP'd 5x.
 CLASS_MAG = {"ar": 30, "smg": 30, "sniper": 10, "lmg": 75}
 
 # PaP'd mag by class (Claude's recommendation, 2026-11-01): ARs 45, SMGs 50, LMGs 100, snipers 15, pistols double,
@@ -58,7 +58,7 @@ GUNS = [
     ("m60", "M60E6", "lmg", True, True, "Hybrid 46 suppressor, Mod 1 handguard, RK-1 grip, UTG reflex", {"fireModes": ["fullauto"]}),
     ("fiveseven", "Five-seveN MK2", "pistol", True, True, "threaded barrel + SFN-57 suppressor, RMR, laser", {"mag": 20}),
     ("glock18c", "Glock 18C", "pistol", True, True, "Pachmayr grip glove, laser, Tiger Shark mount + DeltaPoint, GLR-17 stock",
-     {"mag": 17, "papMag": 33, "fireModes": ["single"], "papFireModes": ["fullauto"]}),
+     {"mag": 18, "papMag": 36, "forceMag": True, "fireModes": ["single"], "papFireModes": ["fullauto"]}),  # 18 (PaP 36), the user 2026-11-30
     ("deagle", "Desert Eagle L6", "pistol", True, True, "laser", {"mag": 7}),
     ("rsh12", "RSh-12", "pistol", True, True, "laser, Lobaev mount + Razor HD 1-6x", {"mag": 5}),
     ("mp43", "MP-43-1C", "shotgun", True, True, "same build, stats only", {"mag": 2, "papMag": 2}),
@@ -70,8 +70,8 @@ GUNS = [
     ("mosin", "Mosin", "sniper", True, True, "ProMag Archangel chassis + 10-round mag, carbine barrel, Bramit suppressor, Razor HD 1-6x", {"role": "wall"}),
     ("vityaz", "PP-19-01 Vityaz", "smg", True, True, "Zenit RK-3 grip, PT Lock + PT-1 stock, suppressor, Klassika rail + UTG, TangoDown grip", {"role": "wall"}),
     ("mdr", "MDR 7.62", "ar", True, True, "DD vertical foregrip, EOTech XPS3-0", {"role": "wall", "mag": 30, "papMag": 45, "forceMag": True}),  # 30, the classic mag (the user, 2026-11-10)
-    ("ks23", "KS-23M", "shotgun", True, True, "700mm barrel, KOMZ Rusak reflex", {"role": "wall", "mag": 3}),
-    ("m1a", "M1A", "sniper", True, True, "TROY SASS chassis, 30-round mag, Razor HD 1-6x, Harris bipod, Gemtech ONE suppressor", {"role": "wall", "mag": 8, "reserve": 96, "papMag": 12, "papName": "Mnesia", "forceMag": True, "fireModes": ["single"], "papFireModes": ["single"]}),  # the original's M14 (the user, 2026-11-08)
+    ("ks23", "KS-23M", "shotgun", True, True, "700mm barrel, KOMZ Rusak reflex", {"role": "wall", "mag": 5, "papMag": 11, "forceMag": True}),  # 6 shots (PaP 12) with the one in the chamber (user, 2026-11-28); the tube is forced
+    ("m1a", "M1A", "sniper", True, True, "TROY SASS chassis, 30-round mag, Razor HD 1-6x, Harris bipod, Gemtech ONE suppressor", {"role": "wall", "mag": 8, "reserve": 96, "papMag": 20, "papName": "Mnesia", "forceMag": True, "fireModes": ["single"], "papFireModes": ["single"]}),  # the original's M14 (the user, 2026-11-08); PaP 20 (was 12: user, 2026-11-26)
     ("uzi", "UZI", "smg", True, True, "100-round Beta C-Mag, suppressor, GL-CORE stock, StormWerkz mount + Pilad, foregrip", {"role": "wall"}),
     ("mp5k", "MP5K", "smg", True, True, "50-round X-5 drum, MFI mount + Walther MRS", {"role": "wall"}),
     ("mp133", "MP-133", "shotgun", True, True, "Salvo 12 suppressor, railed forestock + BCM grip, AGR-870 grip + DS150 stock, 8-shell mag, MRS",
@@ -116,7 +116,7 @@ doc = {
               "starter. Builds are the logged lines in gun_library_raw.jsonl (newest per gun wins; the M4A1 and M16 "
               "share a template: the carry-handle build is the M16). Rules: ARs/SMGs mag 30, snipers 10, LMGs 75 "
               "whatever mag is fitted; M1911 8 -> 16 PaP'd. Every laser on a PaP'd gun is ON and drawn purple (115). "
-              "M16 PaP = the base build + M203. Glock 18C single fire until PaP'd (then full auto); SA58 locked to single fire, PaP'd too. G36C burst only (PaP'd too). MDR 30 (PaP 45, the user 2026-11-10); VSK-94 keeps its real 20 (PaP 30): balanced by damage per bullet, not mag size. Wall prices come with the points system. SA58 mag 20 (PaP 30); MP5 always full auto. PaP mags: ARs 45, SMGs 50, LMGs 100, snipers 15, pistols double, shotguns +50% (own overrides: M1911 16, Glock 33, MP-43 2, Saiga 10, War Machine 6). Reserve 4x mag, PaP'd 5x. Damage per gun to be tuned.",
+              "M16 PaP = the base build + M203. Glock 18C single fire until PaP'd (then full auto); SA58 locked to single fire, PaP'd too. G36C burst only (PaP'd too). MDR 30 (PaP 45, the user 2026-11-10); VSK-94 keeps its real 20 (PaP 30): balanced by damage per bullet, not mag size. Wall prices come with the points system. SA58 mag 20 (PaP 30); MP5 always full auto. PaP mags: ARs 45, SMGs 50, LMGs 100, snipers 15, pistols double, shotguns +50% (own overrides: M1911 16, Glock 36, MP-43 2, Saiga 10, War Machine 6). Reserve 4x mag, PaP'd 5x. Damage per gun to be tuned.",
     "guns": out,
 }
 with open(os.path.join(HERE, "guns.json"), "w", encoding="utf-8") as f:

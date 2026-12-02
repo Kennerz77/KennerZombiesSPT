@@ -268,14 +268,52 @@ namespace KennerZombies
         // ---------- A reload that never ends (user, 2026-11-09, Fika client) ----------
         // EFT's own FirearmController threw (ResetAimingAnimationsFlags, from a movement state change) in the middle of
         // a reload: the mag went in but the reload never finished, the hands stayed stuck in it. Nothing of ours to
-        // fix in EFT, so: a reload still going after 6 s gets the gun put away and drawn again (a fresh controller).
-        private static float _askedAt = -1f;
+        // fix in EFT, so: a reload with none of its steps (mag out, mag in, round chambered...) in 4 s is skipped to its
+        // end (EFT's own FastForward: the rounds go in). It used to only put the gun away and draw it again, which EFT
+        // holds back until the reload is over, so it never came out of it: the player couldn't shoot, swap or reload for
+        // over 2 minutes, until they went down (user, 2026-12-01)
+        private const float StuckSeconds = 4f;
+        private static float _askedAt = -1f, _stepAt;
+        private static int _steps;
         private static Player.FirearmController _askedBy;
         private static bool _rescuing;
 
+        // How many of its steps the reload has done (a long belt reload is never taken for a stuck one)
+        private static int StepsOf(Player.FirearmController fc)
+        {
+            if (!(fc?.CurrentOperation is Player.FirearmController.ReloadExternalMagOperation op))
+                return 0;
+            int n = 0;
+            foreach (bool step in new[] { op._removeAmmoFromChamber, op._magPulledOutFromWeapon, op._magPuttedToRig, op._magAppeared, op._magInsertedToWeapon, op._addAmmoInChamber })
+                if (step)
+                    n++;
+            return n;
+        }
+
+        private static void SkipReload(Player.FirearmController fc)
+        {
+            try
+            {
+                if (fc != null && fc.IsInReloadOperation())
+                    fc.CurrentOperation?.FastForward();
+            }
+            catch (Exception e)
+            {
+                Log($"skipping to its end threw ({e.Message})");
+            }
+        }
+
         public static void Tick()
         {
-            if (_askedAt < 0f || _rescuing || Time.time - _askedAt < 6f)
+            if (_askedAt < 0f || _rescuing)
+                return;
+            int steps = StepsOf(_askedBy);
+            if (_stepAt < _askedAt || steps != _steps)
+            {
+                _steps = steps;
+                _stepAt = Time.time;
+            }
+            if (Time.time - _stepAt < StuckSeconds)
                 return;
             Player me = Me;
             var fc = _askedBy;
@@ -293,8 +331,20 @@ namespace KennerZombies
             }
             if (!stuck)
                 return;
-            Log($"STUCK for 6 s, the gun is put away and drawn again: {ZombiesTrace.GunText(fc.Item)}");
-            ZombiesPlugin.Instance.StartCoroutine(Redraw(me));
+            Log($"STUCK at step {_steps} for {StuckSeconds:0} s ({fc.CurrentOperation?.GetType().Name}), skipped to its end: {ZombiesTrace.GunText(fc.Item)}");
+            SkipReload(fc);
+            bool still;
+            try
+            {
+                still = fc.IsInReloadOperation();
+            }
+            catch
+            {
+                still = true;
+            }
+            Log(still ? "still in it: the gun is put away and drawn again" : $"out of it: {ZombiesTrace.GunText(fc.Item)}");
+            if (still)
+                ZombiesPlugin.Instance.StartCoroutine(Redraw(me));
         }
 
         // ---------- A drawn gun vanishing (user, 2026-11-09: the PaP'd M16 came out and was gone ~0.9 s later, every time,
@@ -464,6 +514,8 @@ namespace KennerZombies
         {
             _rescuing = true;
             bool emptied = false;
+            // EFT holds a put-away back until a reload is over: never left waiting on one that's stuck
+            SkipReload(me?.HandsController as Player.FirearmController);
             try
             {
                 me.SetEmptyHands(_ => emptied = true);

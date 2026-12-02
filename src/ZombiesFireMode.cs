@@ -44,6 +44,60 @@ namespace KennerZombies
             // A gun given bursts that has none of its own: 3 a pull
             harmony.Patch(AccessTools.PropertyGetter(typeof(FireModeComponent), nameof(FireModeComponent.BurstShotsCount)),
                 postfix: new HarmonyMethod(typeof(ZombiesFireMode), nameof(BurstOfThree)));
+            // A burst's sound: exactly its 3 shots
+            harmony.Patch(AccessTools.Method(typeof(WeaponSoundPlayer), nameof(WeaponSoundPlayer.FireBullet)),
+                prefix: new HarmonyMethod(typeof(ZombiesFireMode), nameof(BurstSoundBefore)),
+                postfix: new HarmonyMethod(typeof(ZombiesFireMode), nameof(BurstSoundAfter)));
+        }
+
+        // ---------- A burst's sound (user, 2026-11-28: "the aug and m16 sound like 4 burst but do shoot 3"): an automatic gun's
+        // shots are one looping clip, a beat a shot, that EFT stops only when the trigger lets go (a beat later): a burst
+        // held a moment sounded 4 or more. The loop is stopped right after the burst's last shot (3 beats) ----------
+
+        private static readonly AccessTools.FieldRef<WeaponSoundPlayer, bool> SoundFiring = AccessTools.FieldRefAccess<WeaponSoundPlayer, bool>("_isFiring");
+        private static readonly AccessTools.FieldRef<WeaponPrefab, Weapon> PrefabWeapon = AccessTools.FieldRefAccess<WeaponPrefab, Weapon>("_weaponData");
+        private static readonly System.Collections.Generic.Dictionary<WeaponSoundPlayer, int> BurstShots = new System.Collections.Generic.Dictionary<WeaponSoundPlayer, int>();
+
+        private static void BurstSoundBefore(WeaponSoundPlayer __instance, out bool __state)
+        {
+            __state = false;
+            try
+            {
+                __state = __instance != null && SoundFiring(__instance);
+            }
+            catch
+            {
+                // Not ours to judge: EFT's own sound
+            }
+        }
+
+        private static void BurstSoundAfter(WeaponSoundPlayer __instance, bool __state)
+        {
+            if (!ZombiesMatch.Active || __instance == null)
+                return;
+            try
+            {
+                Weapon gun = __instance.GetComponentInParent<WeaponPrefab>() is WeaponPrefab wp ? PrefabWeapon(wp) : null;
+                if (gun == null || gun.SelectedFireMode != Weapon.EFireMode.burst || !SoundFiring(__instance))
+                {
+                    BurstShots.Remove(__instance);
+                    return;
+                }
+                int shots = __state && BurstShots.TryGetValue(__instance, out int had) ? had + 1 : 1;
+                if (shots >= 3)
+                {
+                    BurstShots.Remove(__instance);
+                    __instance.StopFiringLoop();
+                    return;
+                }
+                if (BurstShots.Count > 64)
+                    BurstShots.Clear();
+                BurstShots[__instance] = shots;
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log("burst sound: " + e.Message);
+            }
         }
 
         private static bool NoSwitch(ref bool __result)
@@ -164,9 +218,62 @@ namespace KennerZombies
             return (_burst?.Value ?? "").Split(',').Select(n => n.Trim().ToUpperInvariant().Replace("-", "")).Any(n => n.Length > 0 && names.Contains(n));
         }
 
+        // ---------- Hit marker (user, 2026-11-27: "crosshair can react ... a small x appearing inside it on hits but no
+        // hitmarker sound"): white on a hit, red on a kill, a quick fade; drawn while aiming too ----------
+        private const float MarkSeconds = 0.22f;
+        private static float _markAt = -10f;
+        private static bool _markKill;
+
+        /// <summary>Your hit (or kill) landed on a zombie: the X in the crosshair.</summary>
+        public static void MarkHit(bool kill)
+        {
+            // A kill keeps its red over the hit that made it
+            if (!kill && _markKill && Time.time - _markAt < MarkSeconds * 0.6f)
+                return;
+            _markAt = Time.time;
+            _markKill = kill;
+        }
+
+        private static void DrawHitMarker()
+        {
+            float t = (Time.time - _markAt) / MarkSeconds;
+            if (t < 0f || t >= 1f || Event.current.type != EventType.Repaint)
+                return;
+            if (_white == null)
+            {
+                _white = new Texture2D(1, 1);
+                _white.SetPixel(0, 0, Color.white);
+                _white.Apply();
+            }
+            float u = Screen.height / 1080f;
+            float a = 1f - t * t;
+            float inner = 4f * u, len = (_markKill ? 7f : 5.5f) * u, w = Mathf.Max(1f, 2f * u);
+            float cx = Screen.width / 2f, cy = Screen.height / 2f;
+            Color before = GUI.color;
+            Matrix4x4 m = GUI.matrix;
+            Color main = _markKill ? new Color(1f, 0.18f, 0.12f, a) : new Color(1f, 1f, 1f, 0.9f * a);
+            foreach (float angle in new[] { 45f, 135f, 225f, 315f })
+            {
+                GUI.matrix = m;
+                GUIUtility.RotateAroundPivot(angle, new Vector2(cx, cy));
+                GUI.color = new Color(0f, 0f, 0f, 0.55f * a);
+                GUI.DrawTexture(new Rect(cx + inner + 1f, cy - w / 2f + 1f, len, w), _white);
+                GUI.color = main;
+                GUI.DrawTexture(new Rect(cx + inner, cy - w / 2f, len, w), _white);
+            }
+            GUI.matrix = m;
+            GUI.color = before;
+        }
+
         public static void DrawCrosshair(Player me)
         {
-            if (_crosshair != null && !_crosshair.Value || me == null || ZombiesPause.Paused || MapEditor.IsOpen)
+            if (me == null || ZombiesPause.Paused || MapEditor.IsOpen)
+                return;
+            DrawHitMarker();
+            if (_crosshair != null && !_crosshair.Value)
+                return;
+            // The scoreboard held open hides it (user, 2026-11-27)
+            if (Input.GetKey(ZombiesControls.Key(ZombiesControls.Act.Scoreboard)))
                 return;
             float cook = ZombiesQuickGrenade.CookStarted;
             // Aiming hides it, except with an underbarrel launcher up (the PaP'd M16's M203 has no sight of its own:

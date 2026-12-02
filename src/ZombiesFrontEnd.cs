@@ -18,7 +18,9 @@ namespace KennerZombies
     /// Normal mode: one ZOMBIES MODE button at the main menu's top right (where the NORMAL / ZOMBIES switch was).
     ///
     /// Zombies mode, main menu: EFT's own buttons, its mode switch and the bottom task bar are gone; the zombies logo
-    /// stays. On the left: SOLO (EFT's map screen with only the zombies maps: pick one, PLAY SOLO or BACK), CREATE LOBBY,
+    /// stays. On the left: PLAY (asks SOLO or CREATE LOBBY; in a party only the leader's OPEN LOBBY, which takes everyone
+    /// in), WEAPON MASTERY (user, 2026-11-30); CURRENT PARTY beside them while in a party, Esc leaving it. Before: SOLO
+    /// (EFT's map screen with only the zombies maps: pick one, PLAY SOLO or BACK), CREATE LOBBY,
     /// CUSTOMISE (the character screen), MATCH REPORT, STATISTICS, GAME SETTINGS (EFT's settings over the zombies video),
     /// ZOMBIES SETTINGS (the controls page, centred). EXIT ZOMBIES MODE at the bottom. On the right the SOCIAL list:
     /// IN GAME, ONLINE, OFFLINE; INVITE asks to make a lobby first; click a player for their statistics.
@@ -46,9 +48,12 @@ namespace KennerZombies
         public static bool InMatchMenu { get; private set; }
 
         /// <summary>Esc belongs to one of ours right now (a pop-up or an IMGUI page): EFT's menu mustn't close on it.</summary>
-        public static bool BlockEsc => _modalUp || ZombiesControls.PageOpen || ZombiesStatsScreen.Open;
+        public static bool BlockEsc => _modalUp || ZombiesControls.PageOpen || ZombiesStatsScreen.Open || ZombiesLabPage.Open;
 
         private static bool _modalUp;
+
+        /// <summary>A window of ours (SOCIAL, a question...) is up over the menu: the match menu's level panel stands aside.</summary>
+        public static bool ModalUp => _modalUp;
 
         private Canvas _main, _top;
         private CanvasScaler _mainScaler, _topScaler;
@@ -62,7 +67,10 @@ namespace KennerZombies
         private string _inviteHeard;
 
         // Main menu
-        private ZButton _solo, _create, _report;
+        private ZButton _play, _report;
+        // In a party on the main menu (its players show in SOCIAL's PARTY; the CURRENT PARTY panel in the middle was taken
+        // out: user, 2026-11-30)
+        private bool _menuParty;
         // "No zombies map installed" beside SOLO when no map download is in (user, 2026-11-11)
         private TextMeshProUGUI _noMap;
         private SocialPanel _menuSocial, _lobbySocial;
@@ -80,6 +88,11 @@ namespace KennerZombies
         private WonderPanel _lobbyWonder, _deployWonder;
         private TextMeshProUGUI _menuWonder;
         private string _menuWonderShown;
+        // The main menu's buttons' spacing, and the Dr. K points badge
+        // Ten buttons now (CHALLENGES): a little closer together
+        private const float MenuStep = 68f;
+        private TextMeshProUGUI _menuPoints;
+        private string _menuPointsShown;
         private readonly List<MemberRow> _rows = new List<MemberRow>();
 
         // Pop-ups
@@ -90,7 +103,14 @@ namespace KennerZombies
         private string _inviteShown;
 
         // Toast, cover, banner
-        private RectTransform _toast, _cover, _banner;
+        private RectTransform _toast, _cover, _banner, _notice;
+        private TextMeshProUGUI _noticeText;
+        private CanvasGroup _noticeGroup;
+        private float _noticeAt = -100f;
+        private string _noticeParty;
+        private bool _noticeLobby;
+        // Clear of the main menu's EXIT ZOMBIES MODE button under it (it sat on it at 96)
+        private const float NoticeSeconds = 4.5f, NoticeUp = 175f;
         private TextMeshProUGUI _toastText, _bannerText, _coverSub;
         private CanvasGroup _toastGroup, _coverGroup, _bannerGroup;
         private float _toastAt = -100f;
@@ -135,7 +155,7 @@ namespace KennerZombies
         }
 
         /// <summary>An IMGUI page is up over the menus (they take the clicks and Esc).</summary>
-        private static bool ImguiPage => ZombiesStatsScreen.Open || ZombiesControls.PageOpen || ZombiesReport.OnScreen;
+        private static bool ImguiPage => ZombiesStatsScreen.Open || ZombiesControls.PageOpen || ZombiesReport.OnScreen || ZombiesLabPage.Open;
 
         private void Frame()
         {
@@ -147,7 +167,11 @@ namespace KennerZombies
                           && menu.isActiveAndEnabled && !ZombiesReport.Waiting && !ZombiesGameOver.Black;
             bool zombies = ZombiesMapSelect.Zombies;
             bool show = onMain && zombies;
-            bool lobby = show && ZombiesParty.Mine != null;
+            // In a party on the main menu until its leader takes it into the lobby (user, 2026-11-30)
+            if (ZombiesParty.Mine == null)
+                ZombiesParty.MenuView = false;
+            bool lobby = show && ZombiesParty.Mine != null && ZombiesParty.Mine.Lobby && !ZombiesParty.MenuView;
+            _menuParty = show && !lobby && ZombiesParty.Mine != null;
             bool normalButton = onMain && !zombies;
             // In a zombies match: its Esc menu (EFT's raid menu, minimised) gets our own
             bool inMatch = ZombiesMatch.Active && ZombiesPlugin.InRealRaid;
@@ -187,7 +211,7 @@ namespace KennerZombies
             Fade(_menuGroup, _menu, _menuA, show && !lobby);
             Fade(_lobbyGroup, _lobby, _lobbyA, lobby);
             Fade(_normalGroup, _normal, _normalA, normalButton);
-            Fade(_matchGroup, _match, _matchA, matchMenu);
+            Fade(_matchGroup, _match, _matchA, matchMenu && !ImguiPage);
             _vignetteGroup.alpha = Mathf.Max(Mathf.Max(_menuA, _lobbyA), _matchA * 0.75f);
             _main.gameObject.SetActive(_menuA > 0f || _lobbyA > 0f || _normalA > 0f || _matchA > 0f || _deployA > 0f);
             _top.gameObject.SetActive(atMenus || inMatch);
@@ -207,6 +231,7 @@ namespace KennerZombies
                 UpdateToast();
                 if (atMenus)
                 {
+                    UpdateNotice();
                     UpdateCover();
                     UpdateBanner(onMain);
                 }
@@ -246,15 +271,123 @@ namespace KennerZombies
                 esc?.Invoke();
                 return;
             }
-            if (lobby && !ZombiesParty.Starting && ZombiesParty.Mine?.State == "open")
+            if (lobby && !ZombiesParty.Starting && (ZombiesParty.Mine?.State == "open" || ZombiesParty.Playing))
                 AskLeave();
+            // On the main menu in a party: Esc leaves it (user, 2026-11-30)
+            else if (_menuParty && (ZombiesParty.Mine?.State == "open" || ZombiesParty.Playing))
+                AskLeaveParty();
         }
 
+        // The lobby's BACK and Esc: the leader takes the party back to the main menu (kept together); a member leaves it
         private void AskLeave()
         {
+            // A member (or anyone out of the party's running match): the main menu staying in the party, or leaving it
+            // (user, 2026-11-30)
+            if (!ZombiesParty.IsHost || ZombiesParty.Playing)
+            {
+                Choose("LEAVE THE LOBBY?", ZombiesParty.Playing ? "Your party's match is still on: REJOIN from PLAY or the social list." : "Go to the main menu and stay in the party, or leave it.",
+                    new List<(string, Action, string)>
+                    {
+                        ("Main menu (stay in party)", () => ZombiesParty.MenuView = true, "back"),
+                        ("Leave party", () => ZombiesParty.LeaveLobby(), "back"),
+                        ("Cancel", null, "back"),
+                    });
+                return;
+            }
+            // The host: MENU takes the party back to the main menu; DISBAND leaves it (the rest stay in the lobby, the next
+            // player leading); STAY stays (user, 2026-11-30)
+            if (ZombiesParty.IsHost)
+            {
+                Choose("BACK TO MENU?", "MENU takes the whole party to the main menu. DISBAND leaves the party: the others stay in the lobby and the next player leads it.",
+                    new List<(string, Action, string)>
+                    {
+                        ("Menu", () => ZombiesParty.BackToMenu(), "back"),
+                        ("Disband", () => ZombiesParty.LeaveLobby(), "back"),
+                        ("Stay", null, "back"),
+                    });
+                return;
+            }
+            AskLeaveParty();
+        }
+
+        // EXIT ZOMBIES MODE in a party leaves the party too, after a warning (user, 2026-12-02: it used to keep you in it)
+        private void AskExitZombies()
+        {
+            ZombiesParty.Party mine = ZombiesParty.Mine;
+            if (mine == null)
+            {
+                ZombiesMainMenu.LeaveZombies();
+                return;
+            }
+            string next = mine.Members.FirstOrDefault(m => m.Id != mine.Id)?.Name;
+            string lead = ZombiesParty.IsHost && next != null ? $" You lead it: {next} will lead it after you." : "";
+            Confirm("EXIT ZOMBIES MODE?", $"You're in a party. Exiting zombies mode leaves the party.{lead} Are you sure?",
+                "EXIT", "STAY", () =>
+                {
+                    ZombiesParty.LeaveLobby();
+                    ZombiesMainMenu.LeaveZombies();
+                }, null);
+        }
+
+        private void AskLeaveParty()
+        {
+            ZombiesParty.Party mine = ZombiesParty.Mine;
+            string next = mine?.Members.FirstOrDefault(m => m.Id != mine.Id)?.Name;
             bool host = ZombiesParty.IsHost;
-            Confirm("LEAVE LOBBY?", host ? "Leaving will disband the lobby. Are you sure?" : "Leaving will leave the group. Are you sure?",
+            Confirm("LEAVE PARTY?", host && next != null ? $"You lead the party: {next} will lead it after you. Are you sure?" : "Leave the party? Are you sure?",
                 "LEAVE", "STAY", () => ZombiesParty.LeaveLobby(), null);
+        }
+
+        // PLAY: SOLO or a lobby, opened beside the button and level with it, each choice a full-size button with a line
+        // saying what it does (user, 2026-11-30: "open to the right on level with the others larger ... better and
+        // cleaner"). In a party only the lobby, and only its leader opens it
+        private void OpenPlay()
+        {
+            ZombiesParty.Party mine = ZombiesParty.Mine;
+            bool anyMap = ZombiesMaps.All.Any();
+            bool leader = mine == null || ZombiesParty.IsHost;
+            var choices = new List<(string label, string what, Action act, bool on)>
+            {
+                ("Solo", mine == null ? "Just you: pick a map and play." : "Not while you're in a party.", () => ZombiesParty.GoSolo(), anyMap && mine == null),
+            };
+            if (mine == null)
+                choices.Add(("Create lobby", ZombiesParty.HasFika ? "Play together: invite players, ready up, start." : "Playing together needs Fika.",
+                    () => ZombiesParty.OpenLobby(), anyMap && ZombiesParty.HasFika));
+            else if (ZombiesParty.Playing)
+                choices.Add(("Rejoin match", $"Back into your party's match on {ZombiesParty.MapName(mine.Map)}.", () => ZombiesParty.Rejoin(), ZombiesParty.CanRejoin));
+            else if (mine.Lobby)
+                choices.Add(("Back to the lobby", "Your party is in its lobby.", () => ZombiesParty.MenuView = false, true));
+            else if (leader)
+                choices.Add(("Open lobby", "Take your party into the lobby together.", () => ZombiesParty.OpenLobby(), anyMap && ZombiesParty.HasFika && mine.State == "open"));
+            else
+                choices.Add(("Lobby", "Your party's leader opens the lobby.", null, false));
+
+            RectTransform m = OpenModal("play", null, 0.35f, true);
+            ZombiesUi.Sound("open");
+            // The PLAY button's top right corner, on the pop-ups' canvas
+            var corners = new Vector3[4];
+            ((RectTransform)_play.transform).GetWorldCorners(corners);
+            Camera cam = _main.renderMode == RenderMode.ScreenSpaceOverlay ? null : _main.worldCamera;
+            Vector2 screen = RectTransformUtility.WorldToScreenPoint(cam, corners[2]);
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(_topRoot, screen, null, out Vector2 at);
+            const float w = 520f, row = 98f, pad = 14f;
+            float h = pad * 2f + row * choices.Count - 8f;
+            RectTransform panel = ZombiesUi.PanelWithShadow(m, "PlayChoices", ZombiesUi.Window, 0.6f);
+            panel.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0f);
+            panel.Place(new Vector2(0.5f, 0.5f), new Vector2(0f, 1f), new Vector2(at.x + 16f, at.y + pad), new Vector2(w, h));
+            for (int i = 0; i < choices.Count; i++)
+            {
+                var c = choices[i];
+                ZButton b = ZombiesUi.Button(panel, "Button " + c.label, c.label, 30f, () =>
+                {
+                    CloseModal(false);
+                    c.act?.Invoke();
+                }, true);
+                b.Interactable = c.on;
+                ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(pad, -pad - i * row), new Vector2(w - 2f * pad, 60f));
+                TextMeshProUGUI what = ZombiesUi.Text(panel, "What " + c.label, c.what, 18f, c.on ? ZombiesUi.Dim : ZombiesUi.Faint, TextAlignmentOptions.Left);
+                what.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(pad + 8f, -pad - i * row - 63f), new Vector2(w - 2f * pad - 16f, 26f));
+            }
         }
 
         // ---------- Building ----------
@@ -350,52 +483,101 @@ namespace KennerZombies
         {
             var items = new (string label, Action click)[]
             {
-                ("Solo", () => ZombiesParty.GoSolo()),
-                ("Create lobby", () => ZombiesParty.CreateLobby()),
+                // PLAY asks SOLO or a lobby (user, 2026-11-30), which freed a place for WEAPON MASTERY
+                ("Play", OpenPlay),
+                ("Weapon mastery", () => ZombiesStatsScreen.ShowMastery()),
                 ("Wonder weapons", OpenWonderWindow),
-                ("Customise", () => ZombiesMainMenu.Menu?.Click(EMenuType.Player)),
+                // Dr. K's Lab (user, 2026-11-26): where Dr. K points are spent
+                ("Dr. K's Lab", () => ZombiesLabPage.Show()),
+                ("Customise", () => ZombiesStatsScreen.ShowCustomise()),
                 ("Match report", () =>
                 {
                     ZombiesReport.ShowLast();
                     ZombiesUi.Sound("open");
                 }),
                 ("Statistics", () => ZombiesStatsScreen.Show()),
+                // The challenges on their own, pin one to track (user, 2026-11-26: "did we not add a challenges menu button")
+                ("Challenges", () => ZombiesStatsScreen.ShowChallenges()),
                 ("Game settings", () => ZombiesMainMenu.Menu?.Click(EMenuType.Settings)),
                 ("Zombies settings", () => ZombiesControls.OpenPage()),
             };
             for (int i = 0; i < items.Length; i++)
             {
                 ZButton b = ZombiesUi.Button(_menu, "Button " + items[i].label, items[i].label, 30f, items[i].click, true);
-                // Eight buttons now (WONDER WEAPONS): a little closer together
-                ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(70f, -362f - i * 82f), new Vector2(470f, 70f));
+                // Nine buttons now (WONDER WEAPONS, DR. K'S LAB): closer together and a little smaller
+                ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(70f, -340f - i * MenuStep), new Vector2(470f, 60f));
                 if (i == 0)
-                    _solo = b;
-                if (i == 1)
-                    _create = b;
-                if (i == 4)
+                    _play = b;
+                if (items[i].label == "Match report")
                     _report = b;
             }
             _noMap = ZombiesUi.Text(_menu, "NoMap", "No zombies map installed: get Dr K's SPZombies Stronghold Map", 24f, ZombiesUi.Red, TextAlignmentOptions.Left, true);
-            ((RectTransform)_noMap.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -362f), new Vector2(620f, 74f));
+            ((RectTransform)_noMap.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -340f), new Vector2(620f, 68f));
             _noMap.gameObject.SetActive(false);
             _menuWonder = ZombiesUi.Text(_menu, "WonderPicks", "", 21f, ZombiesUi.Dim, TextAlignmentOptions.Left);
             _menuWonder.enableWordWrapping = true;
-            ((RectTransform)_menuWonder.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -362f - 2 * 82f), new Vector2(560f, 70f));
-            ZButton exit = ZombiesUi.Button(_menu, "Button Exit", "Exit zombies mode", 28f, () => ZombiesMainMenu.LeaveZombies(), true);
+            ((RectTransform)_menuWonder.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -340f - 2 * MenuStep), new Vector2(560f, 64f));
+            // The player's Dr. K points, top right over the social list (user, 2026-11-26)
+            RectTransform badge = ZombiesUi.PanelWithShadow(_menu, "DrKPoints");
+            badge.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f, -190f), new Vector2(445f, 96f));
+            TextMeshProUGUI badgeName = ZombiesUi.Text(badge, "Name", "DR. K POINTS", 20f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 2f);
+            badgeName.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -10f), new Vector2(420f, 28f));
+            _menuPoints = ZombiesUi.Text(badge, "Value", "-", 38f, ZombiesUi.Gold, TextAlignmentOptions.Center, true, 2f);
+            _menuPoints.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -40f), new Vector2(420f, 48f));
+            // Your PMC's look for zombies (the game's character screen), a soldier's silhouette beside the points (user,
+            // 2026-11-26: the CUSTOMISE button now opens weapon customisation)
+            ZButton pmc = ZombiesUi.Button(_menu, "Button PMC", "", 18f, () => ZombiesMainMenu.Menu?.Click(EMenuType.Player));
+            ((RectTransform)pmc.transform).Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f - 445f - 14f, -190f), new Vector2(96f, 96f));
+            Image soldier = ZombiesUi.Img(pmc.transform, "Icon", ZombiesLabPage.Art("icons/soldier"), new Color(1f, 1f, 1f, 0.9f), false);
+            soldier.rectTransform.Place(new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0f, 8f), new Vector2(58f, 58f));
+            TextMeshProUGUI pmcText = ZombiesUi.Text(pmc.transform, "Caption", "PMC", 15f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 2f);
+            pmcText.rectTransform.Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 4f), new Vector2(90f, 20f));
+            ZButton exit = ZombiesUi.Button(_menu, "Button Exit", "Exit zombies mode", 28f, AskExitZombies, true);
             exit.ClickSound = "back";
             ((RectTransform)exit.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 56f), new Vector2(420f, 72f));
-            _menuSocial = new SocialPanel(this, _menu, new Vector2(445f, 700f), new Vector2(-30f, -300f));
+            // Down to the bottom of the screen (user, 2026-11-30: "should be able to go down to the end of the box")
+            _menuSocial = new SocialPanel(this, _menu, new Vector2(445f, 756f), new Vector2(-30f, -300f));
         }
+
+
+
+        // The pinned challenge over the Dr. K points on the zombies main menu, as in a match's menu (user, 2026-11-27: "would
+        // be cool to mention the current pinned challenge somewhere on menus like above the points in the main menu")
+        private void OnGUI()
+        {
+            if (_menuA > 0.95f && _lobbyA <= 0f && !ImguiPage && _modal == null)
+            {
+                // Fresh each time the menu comes back (after a match it still said 17/75 for a challenge done in it: user,
+                // 2026-11-27): the Lab's state asked again (the gun counts are its weapon mastery)
+                if (Event.current.type == EventType.Repaint)
+                {
+                    if (Time.unscaledTime - _pinnedSeenAt > 3f && !ZombiesLab.Busy && !ZombiesMatch.Active)
+                        ZombiesLab.Ask("state");
+                    _pinnedSeenAt = Time.unscaledTime;
+                }
+                ZombiesChallenges.DrawPinned();
+            }
+        }
+
+        private static float _pinnedSeenAt = -10f;
 
         private void UpdateMenu()
         {
             // Without any zombies map (SPZombies on its own) SOLO opened an empty map screen and a lobby could never start
             bool anyMap = ZombiesMaps.All.Any();
-            _solo.Interactable = anyMap;
-            _create.Interactable = anyMap && ZombiesParty.HasFika;
+            _play.Interactable = anyMap;
             if (_noMap.gameObject.activeSelf != !anyMap)
                 _noMap.gameObject.SetActive(!anyMap);
             _report.Interactable = ZombiesReport.HasSaved;
+            // Every 30 s (was 10): the balance only changes when a match banks or the Lab spends, and both already
+            // bring the new total back with their reply
+            ZombiesXp.RefreshBalance(30f);
+            string points = ZombiesXp.Balance.HasValue ? ZombiesXp.Balance.Value.ToString("N0") : "-";
+            if (points != _menuPointsShown)
+            {
+                _menuPointsShown = points;
+                _menuPoints.text = points;
+            }
             // What SOLO's box will hold (a lobby uses its host's)
             string picks = ZombiesWonder.Describe(ZombiesWonder.MyPicks, ZombiesWonder.MyAny).Replace(", ", "  ·  ")
                            + (ZombiesWonder.MyAny ? $"\n<color=#{ColorUtility.ToHtmlStringRGB(ZombiesUi.NotReady)}>ANY NUMBER: {ZombiesWonder.AnyNumberCut * 100f:0}% LESS DR. K POINTS</color>" : "");
@@ -415,8 +597,8 @@ namespace KennerZombies
             _lobbyCard.Root.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -40f), new Vector2(630f, 545f));
 
             _changeMap = LobbyButton(0, "Change map", OpenMapWindow);
-            _lobbyWonder = new WonderPanel(_lobby, new Vector2(630f, 140f), OpenWonderWindow);
-            _lobbyWonder.Root.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -905f), new Vector2(630f, 140f));
+            _lobbyWonder = new WonderPanel(_lobby, new Vector2(630f, 150f), OpenWonderWindow);
+            _lobbyWonder.Root.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -765f), new Vector2(630f, 150f));
             LobbyButton(1, "Zombies settings", () => ZombiesControls.OpenPage());
             LobbyButton(2, "Game settings", () => ZombiesMainMenu.Menu?.Click(EMenuType.Settings));
             _startButton = LobbyButton(3, "Start match", StartPressed);
@@ -457,7 +639,7 @@ namespace KennerZombies
             Image fLine = ZombiesUi.Img(players, "FooterLine", ZombiesUi.Divider, new Color(1f, 1f, 1f, 0.14f), false);
             fLine.rectTransform.Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 120f), new Vector2(560f, 1.5f));
 
-            _lobbySocial = new SocialPanel(this, _lobby, new Vector2(525f, 724f), new Vector2(-26f, -266f));
+            _lobbySocial = new SocialPanel(this, _lobby, new Vector2(525f, 790f), new Vector2(-26f, -266f));
             // BACK where the menu's EXIT ZOMBIES MODE is: the same question as Esc (user, 2026-11-11)
             _backButton = ZombiesUi.Button(_lobby, "Button Back", "Back", 28f, AskLeave, true);
             _backButton.ClickSound = "back";
@@ -466,15 +648,22 @@ namespace KennerZombies
 
         private const int ZombiesPartyMax = 4;
 
+        // Two by two under the map card, together its width (four stacked left a dark gap beside them and pushed the
+        // wonder weapons panel over the version text in the corner: user, 2026-11-26)
         private ZButton LobbyButton(int i, string label, Action click)
         {
-            ZButton b = ZombiesUi.Button(_lobby, "Button " + label, label, 28f, click, true);
-            ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(70f, -603f - i * 74f), new Vector2(390f, 64f));
+            ZButton b = ZombiesUi.Button(_lobby, "Button " + label, label, 26f, click, true);
+            ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f + (i % 2) * 321f, -603f - (i / 2) * 74f), new Vector2(309f, 64f));
             return b;
         }
 
         private void StartPressed()
         {
+            if (ZombiesParty.Playing)
+            {
+                ZombiesParty.Rejoin();
+                return;
+            }
             if (ZombiesParty.IsHost)
             {
                 if (ZombiesParty.Counting)
@@ -493,12 +682,19 @@ namespace KennerZombies
                 return;
             bool host = ZombiesParty.IsHost;
             bool open = mine.State == "open";
+            bool playing = ZombiesParty.Playing;
             bool starting = ZombiesParty.Starting || !open;
-            _lobbyCard.Set(ZombiesParty.LobbyMap);
+            _lobbyCard.Set(playing && !string.IsNullOrEmpty(mine.Map) ? mine.Map : ZombiesParty.LobbyMap);
             _lobbyWonder.Set(ZombiesWonder.ShownPicks, ZombiesWonder.ShownAny, host && open && !ZombiesParty.Counting);
             _changeMap.Interactable = host && open && !ZombiesParty.Counting;
-            _backButton.Interactable = open && !starting;
-            if (host)
+            _backButton.Interactable = open && !starting || playing;
+            // The party's match is on and this player is out of it: REJOIN where READY UP / START MATCH was
+            if (playing)
+            {
+                _startButton.SetLabel(ZombiesParty.LeftOurMatch ? "Waiting for party" : "Rejoin match");
+                _startButton.Interactable = ZombiesParty.CanRejoin;
+            }
+            else if (host)
             {
                 _startButton.SetLabel(ZombiesParty.Counting ? "Cancel" : "Start match");
                 _startButton.Interactable = !starting && (ZombiesParty.Counting || ZombiesParty.CanStart);
@@ -508,7 +704,7 @@ namespace KennerZombies
                 _startButton.SetLabel(ZombiesParty.WantReady ? "Not ready" : "Ready up");
                 _startButton.Interactable = open && !starting;
             }
-            _startButton.ClickSound = host ? "select" : "toggle";
+            _startButton.ClickSound = host || playing ? "select" : "toggle";
             string type = mine.Private ? "PRIVATE" : "OPEN";
             _typeButton.gameObject.SetActive(host && open);
             _typeButton.SetLabel("Lobby type: " + type);
@@ -525,7 +721,15 @@ namespace KennerZombies
             _fikaText.text = "FIKA MODE: <color=#" + ColorUtility.ToHtmlStringRGB(headless ? ZombiesUi.Ready : ZombiesUi.Gold) + ">" + mode + "</color>";
             for (int i = 0; i < _rows.Count; i++)
                 _rows[i].Set(i < mine.Members.Count ? mine.Members[i] : null, mine, i);
-            if (ZombiesParty.Counting)
+            if (playing)
+            {
+                int inIt = mine.Members.Count(m => m.InMatch);
+                _countdown.text = "MATCH IN PROGRESS";
+                _footer.text = ZombiesParty.LeftOurMatch
+                    ? $"{inIt} of {mine.Members.Count} still in the match on {ZombiesParty.MapName(mine.Map)}. A match you left can't be joined again: you'll all be back in this lobby when it's over."
+                    : $"{inIt} of {mine.Members.Count} in the match on {ZombiesParty.MapName(mine.Map)}. Press REJOIN MATCH to get back in.";
+            }
+            else if (ZombiesParty.Counting)
             {
                 int n = ZombiesParty.CountdownLeft;
                 _countdown.text = n > 0 ? $"MATCH STARTS IN {n}" : "STARTING...";
@@ -559,10 +763,11 @@ namespace KennerZombies
             var items = new (string label, Action click, string sound)[]
             {
                 ("Resume", () => ZombiesMainMenu.Menu?._hideScreenButton?.OnClick?.Invoke(), "back"),
+                // The challenges, mid-match (user, 2026-11-26): pin one to see its live count here
+                ("Challenges", () => ZombiesStatsScreen.ShowChallenges(), "select"),
                 ("Zombies settings", () => ZombiesControls.OpenPage(), "select"),
                 ("Game settings", OpenGameSettingsInMatch, "select"),
-                ("Leave match", () => Confirm("LEAVE MATCH?", "Leave the match now? Your points and stats so far are kept. Are you sure?",
-                    "LEAVE", "STAY", LeaveMatchNow, null), "select"),
+                ("Leave match", AskLeaveMatch, "select"),
             };
             for (int i = 0; i < items.Length; i++)
             {
@@ -571,10 +776,27 @@ namespace KennerZombies
                 ((RectTransform)b.transform).Place(new Vector2(0f, 0.5f), new Vector2(0f, 1f), new Vector2(70f, 180f - i * 87f), new Vector2(470f, 74f));
             }
             _matchSocial = new SocialPanel(this, _match, new Vector2(445f, 700f), new Vector2(-30f, -190f));
+            // Solo only: whether Esc's menu pauses the match (user, 2026-11-27: "in solo allow players to turn off the game
+            // pause in the bottom left in esc menu"); remembered
+            _pauseToggle = ZombiesUi.Button(_match, "Button Pause Toggle", "", 22f, () => ZombiesPause.SoloPauses = !ZombiesPause.SoloPauses);
+            _pauseToggle.ClickSound = "toggle";
+            ((RectTransform)_pauseToggle.transform).Place(new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(70f, 56f), new Vector2(380f, 60f));
         }
+
+        private ZButton _pauseToggle;
+        private string _pauseToggleShown;
 
         private void UpdateMatch()
         {
+            bool solo = ZombiesPause.Solo;
+            if (_pauseToggle.gameObject.activeSelf != solo)
+                _pauseToggle.gameObject.SetActive(solo);
+            string toggle = ZombiesPause.SoloPauses ? "GAME PAUSE: ON" : "GAME PAUSE: OFF";
+            if (toggle != _pauseToggleShown)
+            {
+                _pauseToggleShown = toggle;
+                _pauseToggle.Label.text = toggle;
+            }
             _pausedText.text = ZombiesPause.Paused ? "PAUSED" : "";
             _matchSocial.Refresh(false);
         }
@@ -605,11 +827,41 @@ namespace KennerZombies
         }
 
         /// <summary>Out of the match the way EFT's own DISCONNECT goes (no rewards: ZombiesLeave).</summary>
+        // LEAVE MATCH: in a party, the main menu staying in it (REJOIN from there) or leaving it too (user, 2026-11-30)
+        private void AskLeaveMatch()
+        {
+            if (ZombiesParty.Mine == null)
+            {
+                Confirm("LEAVE MATCH?", "Leave the match now? Your points and stats so far are kept. Are you sure?", "LEAVE", "STAY", LeaveMatchNow, null);
+                return;
+            }
+            Choose("LEAVE MATCH?", "Your points and stats so far are kept. A match you leave can't be joined again: stay in the party to be back in its lobby together when the match is over.",
+                new List<(string, Action, string)>
+                {
+                    ("Main menu (stay in party)", LeaveMatchNow, "select"),
+                    ("Main menu (leave party)", () =>
+                    {
+                        ZombiesParty.LeaveLobby();
+                        LeaveMatchNow();
+                    }, "select"),
+                    ("Cancel", null, "back"),
+                });
+        }
+
         private static void LeaveMatchNow()
         {
             try
             {
                 ZombiesPlugin.Log.LogInfo("Zombies menus: leaving the match from the menu");
+                // Solo: the match ends as it would at the last down, with its game over (it ends the raid itself)
+                // (user, 2026-11-27: "no game over cutscene for solo players leaving match": under Fika a solo raid is
+                // Online too, so it went out by EFT's disconnect instead)
+                if (ZombiesPause.Solo && ZombiesMatch.Active && !ZombiesGameOver.Active
+                    && ZombiesPlugin.CurrentPlayer(out _, out EFT.Player me) && me != null)
+                {
+                    ZombiesGameOver.Begin(me, "left the match");
+                    return;
+                }
                 ZombiesLeave.SkipNextReconnectScreen();
                 ZombiesMainMenu.Menu?._disconnectButton?.OnClick?.Invoke();
             }
@@ -669,6 +921,18 @@ namespace KennerZombies
             _toastText.enableWordWrapping = true;
             _toastText.rectTransform.Fill(20f, 4f, 20f, 4f);
 
+            // A box rising from the bottom: the party's host went back to the main menu from the lobby
+            _notice = ZombiesUi.PanelWithShadow(_topRoot, "Notice", ZombiesUi.Window, 0.5f);
+            _notice.Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, NoticeUp), new Vector2(700f, 64f));
+            _noticeGroup = _notice.gameObject.AddComponent<CanvasGroup>();
+            _noticeGroup.blocksRaycasts = false;
+            _noticeGroup.alpha = 0f;
+            Image noticeAccent = ZombiesUi.Img(_notice, "Accent", null, ZombiesUi.Red, false);
+            noticeAccent.rectTransform.Place(new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(6f, 0f), new Vector2(4f, 38f));
+            _noticeText = ZombiesUi.Text(_notice, "Text", "", 21f, ZombiesUi.Ink, TextAlignmentOptions.Center);
+            _noticeText.rectTransform.Fill(20f, 4f, 20f, 4f);
+            _notice.gameObject.SetActive(false);
+
             // In a lobby, away from the main menu: where to go
             _banner = ZombiesUi.PanelWithShadow(_topRoot, "Banner", ZombiesUi.Window, 0.4f);
             _banner.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -12f), new Vector2(760f, 44f));
@@ -711,6 +975,35 @@ namespace KennerZombies
             float a = t > ToastSeconds ? 0f : Mathf.Clamp01(Mathf.Min(t / 0.3f, (ToastSeconds - t) / 0.35f));
             _toastGroup.alpha = a;
             _toast.gameObject.SetActive(a > 0f);
+        }
+
+        // A member's game: the host took the party out of its lobby back to the main menu
+        private void UpdateNotice()
+        {
+            ZombiesParty.Party mine = ZombiesParty.Mine;
+            if (mine != null && mine.State == "open" && !ZombiesParty.IsHost)
+            {
+                if (_noticeLobby && !mine.Lobby && _noticeParty == mine.Id)
+                {
+                    _noticeText.text = $"The host ({ZombiesParty.Name(mine.Id, mine)}) went back to the main menu.";
+                    _noticeAt = Time.unscaledTime;
+                    ZombiesUi.Sound("toggle");
+                }
+                _noticeLobby = mine.Lobby;
+                _noticeParty = mine.Id;
+            }
+            else
+            {
+                _noticeLobby = false;
+                _noticeParty = mine?.Id;
+            }
+            float t = Time.unscaledTime - _noticeAt;
+            float shown = t > NoticeSeconds ? 0f : Mathf.Clamp01(Mathf.Min(t / 0.3f, (NoticeSeconds - t) / 0.35f));
+            // It rises into place and sinks away again
+            float ease = 1f - (1f - shown) * (1f - shown);
+            _notice.anchoredPosition = new Vector2(0f, NoticeUp - (1f - ease) * 120f);
+            _noticeGroup.alpha = shown;
+            _notice.gameObject.SetActive(shown > 0f);
         }
 
         private float _coverA, _coverSince = -1f;
@@ -873,6 +1166,32 @@ namespace KennerZombies
             });
             n.ClickSound = "back";
             ((RectTransform)n.transform).Place(new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(10f, 22f), new Vector2(240f, 54f));
+        }
+
+        /// <summary>A question with a few answers side by side (the last is the Esc answer).</summary>
+        private void Choose(string title, string body, List<(string label, Action act, string sound)> answers)
+        {
+            Action esc = answers.Count > 0 ? answers[answers.Count - 1].act : null;
+            RectTransform m = OpenModal("choose", esc);
+            ZombiesUi.Sound("open");
+            const float bw = 300f, gap = 16f;
+            float width = Mathf.Max(680f, answers.Count * bw + (answers.Count - 1) * gap + 60f);
+            RectTransform w = Window(m, title, new Vector2(width, 270f));
+            TextMeshProUGUI text = ZombiesUi.Text(w, "Body", body, 22f, ZombiesUi.Ink, TextAlignmentOptions.Center);
+            text.enableWordWrapping = true;
+            text.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -86f), new Vector2(width - 80f, 70f));
+            for (int i = 0; i < answers.Count; i++)
+            {
+                var a = answers[i];
+                ZButton b = ZombiesUi.Button(w, "Answer " + i, a.label, 20f, () =>
+                {
+                    CloseModal(false);
+                    a.act?.Invoke();
+                });
+                b.ClickSound = a.sound;
+                float x = -((answers.Count - 1) * (bw + gap)) / 2f + i * (bw + gap);
+                ((RectTransform)b.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(x, 22f), new Vector2(bw, 54f));
+            }
         }
 
         /// <summary>A small menu of choices where the player clicked (a player's options); a click outside closes it.</summary>
@@ -1121,13 +1440,8 @@ namespace KennerZombies
         /// <summary>INVITE: in a lobby it's sent; on the menu a lobby is made first, if the player says so.</summary>
         internal void Invite(ZombiesParty.PlayerInfo p)
         {
-            if (ZombiesParty.Mine != null)
-            {
-                ZombiesParty.InvitePlayer(p.Id);
-                return;
-            }
-            Confirm("CREATE A LOBBY?", $"Inviting {p.Name} needs a lobby. Create one and send the invite?", "CREATE", "CANCEL",
-                () => ZombiesParty.InvitePlayer(p.Id), null);
+            // No lobby needed first: an invite from the main menu makes a party there (user, 2026-11-30)
+            ZombiesParty.InvitePlayer(p.Id);
         }
 
         // ---------- The social list ----------
@@ -1143,8 +1457,9 @@ namespace KennerZombies
                 _fe = fe;
                 RectTransform root = ZombiesUi.PanelWithShadow(parent, "Social");
                 root.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), topRight, size);
-                TextMeshProUGUI title = ZombiesUi.Text(root, "Title", "SOCIAL", 30f, ZombiesUi.Red, TextAlignmentOptions.Left, true, 3f);
-                title.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(20f, -12f), new Vector2(200f, 40f));
+                // SOCIAL is a button: the wide window with everyone's profile, zombies statistics and PMC gear (user, 2026-11-30)
+                ZButton title = ZombiesUi.Button(root, "Title", "Social  >", 26f, () => fe.OpenSocialWindow(), true);
+                ((RectTransform)title.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(12f, -10f), new Vector2(200f, 44f));
                 TextMeshProUGUI fika = ZombiesUi.Text(root, "Fika", "(Powered by Fika)", 14f, ZombiesUi.Faint, TextAlignmentOptions.Right);
                 fika.rectTransform.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -24f), new Vector2(200f, 22f));
                 ZombiesUi.Line(root, new Color(ZombiesUi.Red.r, ZombiesUi.Red.g, ZombiesUi.Red.b, 0.6f), 58f, 14f);
@@ -1204,26 +1519,99 @@ namespace KennerZombies
                 ZombiesParty.Party mine = ZombiesParty.Mine;
                 // Rebuilt only when something shown has changed
                 string sig = (ZombiesParty.ListsLoaded ? "L" : "-") + (mine == null ? "" : mine.State + mine.Members.Count) + "|" + string.Join(";", players.Select(p =>
-                    $"{p.Id},{p.Name},{p.Status},{p.Match},{p.Count},{p.Round},{p.InParty},{p.Invited},{p.JoinParty},{p.InRaid},{p.Missing.Count},{p.PartySize},{p.RaidMap},{p.RequestParty},{p.Requested},{ZombiesParty.Sending(p.Id)}")) + ZombiesMatch.Active;
+                    $"{p.Id},{p.Name},{p.Status},{p.Match},{p.Count},{p.Round},{p.InParty},{p.Invited},{p.JoinParty},{p.InRaid},{p.Missing.Count},{p.PartySize},{p.RaidMap},{p.RequestParty},{p.Requested},{ZombiesParty.Sending(p.Id)},{p.Level},{p.Prestige}")) + ZombiesMatch.Active
+                    + ZombiesLevel.Level + "p" + ZombiesLevel.Prestige;
                 if (sig == _sig)
                     return;
                 _sig = sig;
                 for (int i = _content.childCount - 1; i >= 0; i--)
                     UnityEngine.Object.Destroy(_content.GetChild(i).gameObject);
+                // Your party first (you at its top), then in zombies, then other game modes, then offline (user, 2026-11-30:
+                // "in lobby < in game (zombies) < online (other game modes) < offline")
                 var sections = new[]
                 {
-                    ("IN GAME", players.Where(p => p.Status == "match" || p.Status == "zombies").ToList()),
-                    ("ONLINE", players.Where(p => p.Status == "normal").ToList()),
-                    ("OFFLINE", players.Where(p => p.Status == "offline").ToList()),
+                    ("PARTY", players.Where(p => p.InParty).ToList()),
+                    ("IN GAME", players.Where(p => !p.InParty && (p.Status == "match" || p.Status == "zombies")).ToList()),
+                    ("ONLINE", players.Where(p => !p.InParty && p.Status == "normal").ToList()),
+                    ("OFFLINE", players.Where(p => !p.InParty && p.Status == "offline").ToList()),
                 };
                 foreach (var (header, list) in sections)
                 {
-                    Header(header, list.Count);
-                    if (list.Count == 0)
+                    // You in your party (on your own: the party is you); its host always at the top (user, 2026-12-02)
+                    bool you = header == "PARTY";
+                    Header(header, list.Count + (you ? 1 : 0));
+                    string host = ZombiesParty.Mine?.Id;
+                    ZombiesParty.PlayerInfo hostRow = you ? list.FirstOrDefault(p => p.Id == host) : null;
+                    if (hostRow != null)
+                        Row(hostRow);
+                    if (you)
+                        SelfRow(inLobby);
+                    if (list.Count == 0 && !you)
                         Empty(ZombiesParty.ListsLoaded ? "Nobody" : "LOADING...");
                     foreach (ZombiesParty.PlayerInfo p in list)
-                        Row(p);
+                        if (p != hostRow)
+                            Row(p);
                 }
+            }
+
+            // Your own row: your name and (YOU), where you are; click it for your statistics
+            private void SelfRow(bool inLobby)
+            {
+                string name = SPT.Reflection.Utils.ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.Info?.Nickname ?? "You";
+                RectTransform rt = ZombiesUi.Rect(_content, "Player (you)");
+                rt.gameObject.AddComponent<LayoutElement>().preferredHeight = 62f;
+                Image face = rt.gameObject.AddComponent<Image>();
+                face.sprite = ZombiesUi.RowFace;
+                face.type = Image.Type.Sliced;
+                face.raycastTarget = true;
+                Image tint = ZombiesUi.Img(rt, "Tint", ZombiesUi.Glass(Color.white, Color.white, new Color(1f, 1f, 1f, 0f), 4f, 0f, 0f), new Color(1f, 1f, 1f, 0f));
+                tint.rectTransform.Fill();
+                ZClickable click = rt.gameObject.AddComponent<ZClickable>();
+                click.Tint = tint;
+                click.Clicked = _ => ZombiesStatsScreen.Show();
+                Image dot = ZombiesUi.Img(rt, "Dot", ZombiesUi.Dot, ZombiesUi.Ready, false);
+                dot.rectTransform.Place(new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(8f, 0f), new Vector2(18f, 18f));
+                TextMeshProUGUI n = ZombiesUi.Text(rt, "Name", $"{name}  <color=#8a8680>(YOU)</color>{HostTag(ZombiesParty.MyId)}", 20f,
+                    ZombiesLevel.NameColour(ZombiesLevel.Prestige) ?? ZombiesUi.Ready, TextAlignmentOptions.Left);
+                ZRainbow.Set(n, ZombiesLevel.MeMax, name.Length);
+                n.rectTransform.anchorMin = new Vector2(0f, 0.5f);
+                n.rectTransform.anchorMax = new Vector2(1f, 1f);
+                n.rectTransform.offsetMin = new Vector2(34f, 0f);
+                n.rectTransform.offsetMax = new Vector2(-110f, -4f);
+                // Your prestige and level (user, 2026-11-26: the prestige icon, then the level, on the right)
+                LevelBadge(rt, ZombiesLevel.Level, ZombiesLevel.Prestige, -10f, true);
+                ZombiesParty.Party mine = ZombiesParty.Mine;
+                string where = ZombiesMatch.Active ? "Zombies - In game"
+                    : mine != null ? (ZombiesParty.Solo ? "Zombies - Solo"
+                        // In the lobby only while the party is in it; on the main menu a party, or alone "In menu"
+                        : mine.Lobby ? $"Zombies - In lobby - {mine.Members.Count}/4"
+                        : mine.Members.Count > 1 ? $"Zombies - In party - {mine.Members.Count}/4" : "Zombies - In menu")
+                    : "Zombies - In menu";
+                TextMeshProUGUI w = ZombiesUi.Text(rt, "Where", where, 14f, ZombiesUi.Dim, TextAlignmentOptions.Left, false, 1f);
+                w.rectTransform.anchorMin = new Vector2(0f, 0f);
+                w.rectTransform.anchorMax = new Vector2(1f, 0.5f);
+                w.rectTransform.offsetMin = new Vector2(34f, 4f);
+                w.rectTransform.offsetMax = new Vector2(-10f, 0f);
+            }
+
+            /// <summary>" (HOST)" after the name of a party's host, while the party has someone else in it.</summary>
+            internal static string HostTag(string id)
+            {
+                ZombiesParty.Party mine = ZombiesParty.Mine;
+                return mine != null && mine.Id == id && mine.Members.Count > 1 ? "  <color=#8a8680>(HOST)</color>" : "";
+            }
+
+            // The prestige icon and the level number, right-aligned at <paramref name="right"/> from the row's right edge
+            internal static void LevelBadge(RectTransform row, int level, int prestige, float right, bool bright)
+            {
+                Image icon = ZombiesUi.Img(row, "Prestige", ZombiesLevel.IconSprite(prestige), new Color(1f, 1f, 1f, bright ? 1f : 0.45f), false);
+                icon.preserveAspect = true;
+                icon.rectTransform.Place(new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(right - 56f, 0f), new Vector2(38f, 38f));
+                TextMeshProUGUI lv = ZombiesUi.Text(row, "Level", ZombiesLevel.LevelLabel(level, prestige), 22f, bright ? ZombiesUi.Ink : ZombiesUi.Faint, TextAlignmentOptions.Right, true);
+                ZRainbow.Set(lv, bright && ZombiesLevel.IsMax(level, prestige));
+                lv.enableWordWrapping = false;
+                lv.overflowMode = TextOverflowModes.Overflow;
+                lv.rectTransform.Place(new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(right, 0f), new Vector2(54f, 34f));
             }
 
             private void Header(string text, int count)
@@ -1250,14 +1638,17 @@ namespace KennerZombies
 
             // Where they are (user, 2026-11-10): "Zombies - In party - 2/4", "Zombies - In menu", "Zombies - In game -
             // Stronghold", "Zombies - In solo - Stronghold", "Normal mode - In menu", "Normal mode - In raid - Customs"
-            private static string Where(ZombiesParty.PlayerInfo p)
+            internal static string Where(ZombiesParty.PlayerInfo p)
             {
                 switch (p.Status)
                 {
                     case "match":
                         return $"Zombies - {(p.Count <= 1 ? "In solo" : "In game")} - {ZombiesParty.MapName(p.Match)}{(p.Round > 0 ? $" (round {p.Round})" : "")}";
                     case "zombies":
-                        string z = p.PartySize > 0 ? $"Zombies - In party - {p.PartySize}/{p.Max}" : "Zombies - In menu";
+                        // Your own party's players: "In lobby" while the party is in it (their row's tag says the same)
+                        string z = p.PartySize > 0
+                            ? $"Zombies - {(p.InParty && ZombiesParty.Mine?.Lobby == true ? "In lobby" : "In party")} - {p.PartySize}/{p.Max}"
+                            : "Zombies - In menu";
                         return p.Missing.Count > 0 ? z + $" (missing {p.Missing.Count})" : z;
                     case "normal":
                         return !p.InRaid ? "Normal mode - In menu"
@@ -1280,27 +1671,46 @@ namespace KennerZombies
                 ZClickable click = rt.gameObject.AddComponent<ZClickable>();
                 click.Tint = tint;
                 string id = p.Id, name = p.Name;
-                click.Clicked = pos => _fe.PlayerOptions(pos, id, name, false);
+                // Your party's players: the host can kick them from here (user, 2026-11-30)
+                bool partyMember = p.InParty;
+                click.Clicked = pos => _fe.PlayerOptions(pos, id, name, partyMember);
 
                 bool online = p.Status != "offline";
-                Color nameColour = !online ? ZombiesUi.Faint : p.Status == "normal" ? ZombiesUi.Ink
-                    : p.Missing.Count == 0 ? ZombiesUi.Ready : ZombiesUi.Gold;
+                // Their name in their prestige's colour (bronze, silver, gold, red, purple)
+                Color nameColour = !online ? ZombiesUi.Faint : ZombiesLevel.NameColour(p.Prestige) ?? (p.Status == "normal" ? ZombiesUi.Ink
+                    : p.Missing.Count == 0 ? ZombiesUi.Ready : ZombiesUi.Gold);
+                // Your party's players have no tag or button (user, 2026-12-02: no "IN PARTY"): their prestige and level sit
+                // where yours do. The others' clear the tag / button on the right (user, 2026-11-30)
+                bool rejoin = p.InParty && ZombiesParty.CanRejoin && ZombiesParty.Mine?.Members.Any(m => m.Id == p.Id && m.InMatch) == true;
+                bool plain = p.InParty && !rejoin;
+                if (p.Zombies)
+                    LevelBadge(rt, p.Level, p.Prestige, plain ? -10f : -142f, online);
                 Image dot = ZombiesUi.Img(rt, "Dot", ZombiesUi.Dot, online ? nameColour : new Color(0.35f, 0.35f, 0.35f), false);
                 dot.rectTransform.Place(new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(8f, 0f), new Vector2(18f, 18f));
-                TextMeshProUGUI n = ZombiesUi.Text(rt, "Name", p.Name, 20f, nameColour, TextAlignmentOptions.Left);
+                TextMeshProUGUI n = ZombiesUi.Text(rt, "Name", p.Name + (p.InParty ? HostTag(p.Id) : ""), 20f, nameColour, TextAlignmentOptions.Left);
+                ZRainbow.Set(n, online && p.Zombies && ZombiesLevel.IsMax(p.Level, p.Prestige), (p.Name ?? "").Length);
                 n.rectTransform.anchorMin = new Vector2(0f, 0.5f);
                 n.rectTransform.anchorMax = new Vector2(1f, 1f);
                 n.rectTransform.offsetMin = new Vector2(34f, 0f);
-                n.rectTransform.offsetMax = new Vector2(-130f, -4f);
+                n.rectTransform.offsetMax = new Vector2(plain ? -110f : p.Zombies ? -230f : -130f, -4f);
                 string where = Where(p);
                 TextMeshProUGUI w = ZombiesUi.Text(rt, "Where", where, 14f, online ? ZombiesUi.Dim : ZombiesUi.Faint, TextAlignmentOptions.Left, false, 1f);
                 w.rectTransform.anchorMin = new Vector2(0f, 0f);
                 w.rectTransform.anchorMax = new Vector2(1f, 0.5f);
                 w.rectTransform.offsetMin = new Vector2(34f, 4f);
-                w.rectTransform.offsetMax = new Vector2(-130f, 0f);
+                // Short of the level badge (its prestige icon), with room for the tag
+                w.rectTransform.offsetMax = new Vector2(plain ? -110f : p.Zombies ? -240f : -130f, 0f);
 
-                // The action on the right
-                string tag = p.InParty ? "IN LOBBY" : p.Invited ? "INVITED" : ZombiesParty.Sending(p.Id) ? "SENDING" : p.Requested ? "ASKED" : null;
+                // The action on the right. Your party's match on without you: REJOIN on the rows of those in it
+                if (rejoin)
+                {
+                    ZButton rj = ZombiesUi.Button(rt, "Rejoin", "Rejoin", 16f, () => ZombiesParty.Rejoin());
+                    ((RectTransform)rj.transform).Place(new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(112f, 36f));
+                    return;
+                }
+                if (plain)
+                    return;
+                string tag = p.Invited ? "INVITED" : ZombiesParty.Sending(p.Id) ? "SENDING" : p.Requested ? "ASKED" : null;
                 if (tag != null)
                 {
                     TextMeshProUGUI tg = ZombiesUi.Text(rt, "Tag", tag, 15f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 1.5f);
@@ -1319,6 +1729,233 @@ namespace KennerZombies
                 inv.Interactable = CanInvite(p);
                 ((RectTransform)inv.transform).Place(new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(112f, 36f));
             }
+        }
+
+        // ---------- SOCIAL, wide: everyone on the left, the one picked on the right (user, 2026-11-30: "opens a wider menu
+        // scroll list so you can view peoples profiles there ... their zombies stats"; their PMC loadout was shown too, then
+        // taken out the same day) ----------
+
+        internal void OpenSocialWindow()
+        {
+            RectTransform m = OpenModal("social", null, 0.7f);
+            ZombiesUi.Sound("open");
+            var size = new Vector2(1560f, 880f);
+            RectTransform w = Window(m, "SOCIAL", size);
+            RectTransform view = ZombiesUi.Rect(w, "List");
+            view.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, -84f), new Vector2(580f, size.y - 84f - 104f));
+            view.gameObject.AddComponent<RectMask2D>();
+            view.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.25f);
+            RectTransform content = ZombiesUi.Rect(view, "Content");
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            content.offsetMin = content.offsetMax = Vector2.zero;
+            var layout = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            layout.spacing = 6f;
+            layout.childControlHeight = true;
+            layout.childControlWidth = true;
+            layout.childForceExpandHeight = false;
+            layout.childForceExpandWidth = true;
+            layout.padding = new RectOffset(8, 8, 8, 8);
+            content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            ScrollRect scroll = view.gameObject.AddComponent<ScrollRect>();
+            scroll.content = content;
+            scroll.viewport = view;
+            scroll.horizontal = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 36f;
+            RectTransform detail = ZombiesUi.PanelWithShadow(w, "Detail");
+            detail.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(640f, -84f), new Vector2(size.x - 670f, size.y - 84f - 104f));
+            w.gameObject.AddComponent<SocialWindow>().Init(this, content, detail);
+            ZButton done = ZombiesUi.Button(w, "Done", "Done", 24f, () => CloseModal(true));
+            done.ClickSound = "back";
+            ((RectTransform)done.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 24f), new Vector2(320f, 56f));
+        }
+
+        private sealed class SocialWindow : MonoBehaviour
+        {
+            private ZombiesFrontEnd _fe;
+            private RectTransform _list, _detail;
+            private string _selected, _listSig, _detailSig;
+            private float _next;
+
+            public void Init(ZombiesFrontEnd fe, RectTransform list, RectTransform detail)
+            {
+                _fe = fe;
+                _list = list;
+                _detail = detail;
+                _selected = ZombiesParty.MyId;
+                ZombiesParty.AskProfile(_selected);
+            }
+
+            private void Update()
+            {
+                if (Time.unscaledTime < _next)
+                    return;
+                _next = Time.unscaledTime + 0.3f;
+                List<ZombiesParty.PlayerInfo> players = ZombiesParty.Players;
+                string listSig = _selected + "|" + string.Join(";", players.Select(p => p.Id + p.Status + p.InParty + p.Level + p.Prestige + p.Round));
+                if (listSig != _listSig)
+                {
+                    _listSig = listSig;
+                    BuildList(players);
+                }
+                ZombiesParty.Profiles.TryGetValue(_selected ?? "", out ZombiesParty.StatsReply prof);
+                ZombiesParty.PlayerInfo info = players.FirstOrDefault(p => p.Id == _selected);
+                string detailSig = _selected + "|" + (prof == null ? "-" : (prof.Matches?.Count ?? 0).ToString())
+                                   + "|" + info?.Status + info?.Round + ZombiesParty.CanRejoin + ZombiesParty.Mine?.Members.Count;
+                if (detailSig != _detailSig)
+                {
+                    _detailSig = detailSig;
+                    BuildDetail(info, prof);
+                }
+            }
+
+            private static void Clear(RectTransform rt)
+            {
+                for (int i = rt.childCount - 1; i >= 0; i--)
+                    Destroy(rt.GetChild(i).gameObject);
+            }
+
+            private void BuildList(List<ZombiesParty.PlayerInfo> players)
+            {
+                Clear(_list);
+                var sections = new[]
+                {
+                    ("PARTY", players.Where(p => p.InParty).ToList()),
+                    ("IN GAME", players.Where(p => !p.InParty && (p.Status == "match" || p.Status == "zombies")).ToList()),
+                    ("ONLINE", players.Where(p => !p.InParty && p.Status == "normal").ToList()),
+                    ("OFFLINE", players.Where(p => !p.InParty && p.Status == "offline").ToList()),
+                };
+                foreach (var (header, list) in sections)
+                {
+                    bool you = header == "PARTY";
+                    TextMeshProUGUI h = ZombiesUi.Text(_list, "Header " + header, $"{header}  <color=#8a8680>({list.Count + (you ? 1 : 0)})</color>", 20f, ZombiesUi.Red, TextAlignmentOptions.Left, true, 2f);
+                    h.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+                    string host = ZombiesParty.Mine?.Id;
+                    ZombiesParty.PlayerInfo hostRow = you ? list.FirstOrDefault(p => p.Id == host) : null;
+                    if (hostRow != null)
+                        Entry(hostRow.Id, hostRow.Name + Small(SocialPanel.HostTag(hostRow.Id)), hostRow.Level, hostRow.Prestige, SocialPanel.Where(hostRow), hostRow.Status != "offline");
+                    if (you)
+                        Entry(ZombiesParty.MyId, ZombiesParty.MyName + "  <color=#8a8680><size=70%>(YOU)</size></color>" + Small(SocialPanel.HostTag(ZombiesParty.MyId)),
+                            ZombiesLevel.Level, ZombiesLevel.Prestige, "You", true);
+                    foreach (ZombiesParty.PlayerInfo p in list)
+                        if (p != hostRow)
+                            Entry(p.Id, p.Name + (you ? Small(SocialPanel.HostTag(p.Id)) : ""), p.Level, p.Prestige, SocialPanel.Where(p), p.Status != "offline");
+                }
+            }
+
+            private static string Small(string tag) => string.IsNullOrEmpty(tag) ? "" : tag.Replace("<color=", "<size=70%><color=").Replace("</color>", "</color></size>");
+
+            private void Entry(string id, string name, int level, int prestige, string where, bool online)
+            {
+                bool picked = id == _selected;
+                ZButton b = ZombiesUi.Button(_list, "Player " + id, "", 20f, () =>
+                {
+                    _selected = id;
+                    _listSig = null;
+                    ZombiesParty.AskProfile(id);
+                });
+                b.Selected = picked;
+                b.gameObject.AddComponent<LayoutElement>().preferredHeight = 64f;
+                Color colour = !online ? ZombiesUi.Faint : ZombiesLevel.NameColour(prestige) ?? ZombiesUi.Ink;
+                TextMeshProUGUI n = ZombiesUi.Text(b.transform, "Name", name, 21f, colour, TextAlignmentOptions.Left);
+                ZRainbow.Set(n, online && ZombiesLevel.IsMax(level, prestige), ZRainbow.UpToTag(name));
+                n.raycastTarget = false;
+                n.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(18f, -6f), new Vector2(420f, 30f));
+                TextMeshProUGUI wh = ZombiesUi.Text(b.transform, "Where", where, 15f, online ? ZombiesUi.Dim : ZombiesUi.Faint, TextAlignmentOptions.Left, false, 1f);
+                wh.raycastTarget = false;
+                wh.rectTransform.Place(new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(18f, 6f), new Vector2(420f, 24f));
+                SocialPanel.LevelBadge((RectTransform)b.transform, level, prestige, -16f, online);
+            }
+
+            private void BuildDetail(ZombiesParty.PlayerInfo info, ZombiesParty.StatsReply prof)
+            {
+                Clear(_detail);
+                bool me = _selected == ZombiesParty.MyId;
+                string name = me ? ZombiesParty.MyName : info?.Name ?? prof?.Name ?? "Player";
+                int level = me ? ZombiesLevel.Level : info?.Level ?? 1, prestige = me ? ZombiesLevel.Prestige : info?.Prestige ?? 0;
+                float width = _detail.rect.width > 10f ? _detail.rect.width : 860f;
+                float y = -22f;
+                TextMeshProUGUI title = ZombiesUi.Text(_detail, "Name", name.ToUpperInvariant(), 38f, ZombiesLevel.NameColour(prestige) ?? ZombiesUi.Ink, TextAlignmentOptions.Left, true, 3f);
+                ZRainbow.Set(title, ZombiesLevel.IsMax(level, prestige));
+                title.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, y), new Vector2(width - 60f, 48f));
+                y -= 50f;
+                string where = me ? (ZombiesMatch.Active ? "In a match" : "At the zombies menu") : info != null ? SocialPanel.Where(info) : "";
+                Line($"LEVEL {ZombiesLevel.LevelLabel(level, prestige)}" + (prestige > 0 ? $"   PRESTIGE {prestige}" : "") + (string.IsNullOrEmpty(where) ? "" : "   ·   " + where), 20f, ZombiesUi.Dim);
+                y -= 14f;
+
+                // Zombies statistics, from their matches
+                Header("ZOMBIES");
+                List<ZombiesHistory.Match> matches = me ? ZombiesHistory.All.ToList() : prof?.Matches;
+                if (matches == null)
+                    Line(prof == null ? "LOADING..." : "No zombies matches shared yet.", 20f, ZombiesUi.Faint);
+                else if (matches.Count == 0)
+                    Line("No zombies matches yet.", 20f, ZombiesUi.Faint);
+                else
+                {
+                    Pair("Matches", matches.Count.ToString("N0"), "Best round", matches.Max(x => x.Rounds).ToString("N0"));
+                    Pair("Kills", matches.Sum(x => x.Kills).ToString("N0"), "Headshots", matches.Sum(x => x.Headshots).ToString("N0"));
+                    Pair("Downs", matches.Sum(x => x.Downs).ToString("N0"), "Revives", matches.Sum(x => x.Revives).ToString("N0"));
+                    Pair("Best score", matches.Max(x => x.Score).ToString("N0"), "Knife kills", matches.Sum(x => x.KnifeKills).ToString("N0"));
+                }
+                y -= 14f;
+
+                // What can be done with them
+                float bx = 30f;
+                ZButton full = ZombiesUi.Button(_detail, "FullStats", "Full statistics", 20f, () =>
+                {
+                    _fe.CloseModal(false);
+                    ZombiesParty.ShowStatsOf(_selected, name);
+                });
+                ((RectTransform)full.transform).Place(new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(bx, 22f), new Vector2(260f, 52f));
+                bx += 276f;
+                if (!me && info != null)
+                {
+                    bool inMyMatch = ZombiesParty.CanRejoin && ZombiesParty.Mine?.Members.Any(x => x.Id == info.Id && x.InMatch) == true;
+                    (string label, Action act, bool on) action =
+                        inMyMatch ? ("Rejoin", (Action)(() => ZombiesParty.Rejoin()), true)
+                        : !string.IsNullOrEmpty(info.JoinParty) && ZombiesParty.Mine == null && ZombiesParty.HasFika ? ("Join", () => ZombiesParty.JoinParty(info.JoinParty), true)
+                        : info.InParty ? ("In your party", null, false)
+                        : ("Invite", () => _fe.Invite(info), CanInvite(info) && !ZombiesMatch.Active);
+                    ZButton act = ZombiesUi.Button(_detail, "Act", action.label, 20f, () => action.act?.Invoke());
+                    act.Interactable = action.on;
+                    ((RectTransform)act.transform).Place(new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(bx, 22f), new Vector2(260f, 52f));
+                }
+
+                void Header(string text)
+                {
+                    TextMeshProUGUI h = ZombiesUi.Text(_detail, "H " + text, text, 22f, ZombiesUi.Red, TextAlignmentOptions.Left, true, 2f);
+                    h.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, y), new Vector2(width - 60f, 30f));
+                    y -= 32f;
+                    Image line = ZombiesUi.Img(_detail, "HL " + text, ZombiesUi.Divider, new Color(ZombiesUi.Red.r, ZombiesUi.Red.g, ZombiesUi.Red.b, 0.5f), false);
+                    line.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, y), new Vector2(width - 60f, 1.5f));
+                    y -= 8f;
+                }
+
+                void Line(string text, float sizePx, Color colour)
+                {
+                    TextMeshProUGUI t = ZombiesUi.Text(_detail, "L", text, sizePx, colour, TextAlignmentOptions.Left);
+                    t.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, y), new Vector2(width - 60f, sizePx + 10f));
+                    y -= sizePx + 10f;
+                }
+
+                // Two label / value pairs on a row (or one, the second null)
+                void Pair(string a, string av, string b, string bv)
+                {
+                    float half = (width - 60f) / 2f;
+                    string dim = ColorUtility.ToHtmlStringRGB(ZombiesUi.Dim);
+                    TextMeshProUGUI t1 = ZombiesUi.Text(_detail, "P", $"<color=#{dim}>{a}</color>   {av}", 20f, ZombiesUi.Ink, TextAlignmentOptions.Left);
+                    t1.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f, y), new Vector2(b == null ? width - 60f : half, 30f));
+                    if (b != null)
+                    {
+                        TextMeshProUGUI t2 = ZombiesUi.Text(_detail, "P", $"<color=#{dim}>{b}</color>   {bv}", 20f, ZombiesUi.Ink, TextAlignmentOptions.Left);
+                        t2.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(30f + half, y), new Vector2(half, 30f));
+                    }
+                    y -= 32f;
+                }
+            }
+
         }
 
         // ---------- A lobby player's row ----------
@@ -1364,7 +2001,8 @@ namespace KennerZombies
                 string me = ZombiesParty.MyId;
                 bool host = m != null && m.Id == p.Id;
                 bool ready = host || m != null && m.Ready;
-                string shown = m == null ? "empty" : $"{m.Id}|{m.Name}|{ready}|{host}|{m.Id == me}";
+                bool playing = p.State == "playing";
+                string shown = m == null ? "empty" : $"{m.Id}|{m.Name}|{ready}|{host}|{m.Id == me}|{playing}|{m.InMatch}";
                 if (shown == _shown)
                     return;
                 _shown = shown;
@@ -1383,6 +2021,14 @@ namespace KennerZombies
                 Color colour = i < ScoresHud.PlayerColours.Length ? ScoresHud.PlayerColours[i] : ZombiesUi.Ink;
                 _name.text = m.Name + (m.Id == me ? " <color=#8a8680><size=70%>(YOU)</size></color>" : "");
                 _name.color = colour;
+                // The party's match on: who's in it
+                if (playing)
+                {
+                    _status.text = (host ? "HOST  " : "") + (m.InMatch ? "IN MATCH" : "NOT IN MATCH");
+                    _status.color = m.InMatch ? ZombiesUi.Ready : ZombiesUi.Faint;
+                    _dot.color = m.InMatch ? ZombiesUi.Ready : new Color(0.4f, 0.4f, 0.4f);
+                    return;
+                }
                 _status.text = host ? "HOST" : ready ? "READY" : "NOT READY";
                 _status.color = host ? ZombiesUi.Gold : ready ? ZombiesUi.Ready : ZombiesUi.NotReady;
                 _dot.color = ready ? ZombiesUi.Ready : ZombiesUi.NotReady;
@@ -1391,6 +2037,43 @@ namespace KennerZombies
 
         // ----- WONDER WEAPONS: tick up to two special ones (the Ray Gun is always in), or ANY NUMBER for 30% less Dr. K points (user, 2026-11-16: never mistaken for the match points) -----
 
+        // Each wonder weapon's look on its card (user, 2026-11-28: "make the wonder weapons select menu cooler show the actual
+        // guns and stuff toggle selects"): its mod's own inventory pictures (plain, and Pack-a-Punched on hover), its
+        // upgrade's name, a line on what it does
+        private static readonly Dictionary<string, (string folder, string plain, string pap, string papName, string blurb)> WonderLooks =
+            new Dictionary<string, (string, string, string, string, string)>
+            {
+                ["raygun"] = ("Raygun", "raygun.png", "raygun_pap.png", "Porter's X2 Ray Gun", "Always in the box."),
+                ["thundergun"] = ("Thundergun", "thundergun.png", "zeus_cannon.png", "Zeus Cannon", "Blows every zombie in front of you away."),
+                ["raygunmk2"] = ("RaygunMk2", "raygunmk2.png", "raygunmk2_pap.png", "Porter's Mark II Ray Gun", "Bursts of ray bolts."),
+                ["wunderwaffe"] = ("Wunderwaffe", "wunderwaffe.png", "wunderwaffe_pap.png", "The Wunderwaffe DG-3 JZ", "Lightning that chains through a crowd."),
+            };
+
+        private static readonly Dictionary<string, Texture2D> WonderPics = new Dictionary<string, Texture2D>();
+
+        private static Texture2D WonderPic(string folder, string file)
+        {
+            string key = folder + "/" + file;
+            if (WonderPics.TryGetValue(key, out Texture2D t))
+                return t;
+            t = null;
+            try
+            {
+                string path = System.IO.Path.Combine(BepInEx.Paths.PluginPath, folder, "icons", file);
+                if (System.IO.File.Exists(path))
+                {
+                    t = new Texture2D(2, 2, TextureFormat.RGBA32, true) { name = "kz_wonder_" + file, wrapMode = TextureWrapMode.Clamp, anisoLevel = 4 };
+                    t.LoadImage(System.IO.File.ReadAllBytes(path));
+                }
+            }
+            catch (Exception e)
+            {
+                ZombiesPlugin.Log.LogWarning($"Wonder weapons: {key} picture not loaded ({e.Message})");
+            }
+            WonderPics[key] = t;
+            return t;
+        }
+
         private void OpenWonderWindow()
         {
             if (ZombiesParty.Mine != null && !ZombiesParty.IsHost)
@@ -1398,39 +2081,120 @@ namespace KennerZombies
             List<ZombiesWonder.Special> specials = ZombiesWonder.Installed;
             RectTransform m = OpenModal("wonder", null, 0.65f);
             ZombiesUi.Sound("open");
-            float h = 250f + specials.Count * 66f + 76f;
-            RectTransform w = Window(m, "WONDER WEAPONS", new Vector2(720f, h));
-            TextMeshProUGUI head = ZombiesUi.Text(w, "Head", $"The Ray Gun is always in the box. Pick up to {ZombiesWonder.MaxPicks} more.", 20f, ZombiesUi.Dim, TextAlignmentOptions.Center);
-            head.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -84f), new Vector2(660f, 30f));
-            var rows = new List<(ZombiesWonder.Special s, ZButton b)>();
+            // A card a gun, the Ray Gun's first (always in), four to a row in a box that scrolls when there are more (user,
+            // 2026-11-30: "this menu could be larger ... with more wonderweapons ... a scroll wheel if needed")
+            const float cw = 300f, ch = 360f, gap = 20f, viewH = ch + 24f;
+            const int perRow = 4;
+            float width = perRow * cw + (perRow - 1) * gap + 90f;
+            RectTransform w = Window(m, "WONDER WEAPONS", new Vector2(width, 128f + viewH + 150f));
+            TextMeshProUGUI head = ZombiesUi.Text(w, "Head", $"The Ray Gun is always in the box. Pick up to {ZombiesWonder.MaxPicks} more.", 22f, ZombiesUi.Dim, TextAlignmentOptions.Center);
+            head.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -84f), new Vector2(width - 60f, 32f));
+            RectTransform view = ZombiesUi.Rect(w, "Guns");
+            view.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f), new Vector2(width - 50f, viewH));
+            view.gameObject.AddComponent<RectMask2D>();
+            view.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0f);
+            RectTransform grid = ZombiesUi.Rect(view, "Grid");
+            grid.anchorMin = new Vector2(0f, 1f);
+            grid.anchorMax = new Vector2(1f, 1f);
+            grid.pivot = new Vector2(0.5f, 1f);
+            grid.offsetMin = grid.offsetMax = Vector2.zero;
+            var layout = grid.gameObject.AddComponent<GridLayoutGroup>();
+            layout.cellSize = new Vector2(cw, ch);
+            layout.spacing = new Vector2(gap, gap);
+            layout.padding = new RectOffset(4, 4, 8, 8);
+            layout.childAlignment = TextAnchor.UpperCenter;
+            layout.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            layout.constraintCount = perRow;
+            grid.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            ScrollRect scroll = view.gameObject.AddComponent<ScrollRect>();
+            scroll.content = grid;
+            scroll.viewport = view;
+            scroll.horizontal = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 40f;
+            var rows = new List<(ZombiesWonder.Special s, ZButton b, RawImage pic, TextMeshProUGUI state, Image tick)>();
             ZButton any = null;
             void Refresh()
             {
                 List<string> picks = ZombiesWonder.MyPicks;
                 bool on = ZombiesWonder.MyAny;
-                foreach (var (s, b) in rows)
+                bool full = !on && picks.Count >= ZombiesWonder.MaxPicks;
+                foreach (var (s, b, pic, state, tick) in rows)
                 {
                     bool ticked = on || picks.Contains(s.Key);
                     b.Selected = ticked;
-                    b.SetLabel((ticked ? "[X]  " : "[  ]  ") + s.Name);
+                    state.text = ticked ? "IN THE BOX" : full ? "PICKS FULL" : "CLICK TO ADD";
+                    state.color = ticked ? ZombiesUi.Ready : full ? ZombiesUi.Faint : ZombiesUi.Dim;
+                    tick.enabled = ticked;
+                    pic.color = ticked ? Color.white : new Color(0.55f, 0.55f, 0.55f, 0.9f);
                 }
                 any.Selected = on;
                 any.SetLabel(on ? $"Any number: ON  ({ZombiesWonder.AnyNumberCut * 100f:0}% less Dr. K points)" : "Any number: OFF");
             }
+            // One card: the button behind (its face lights red when picked), the gun's picture, name, state and a line about it
+            // (no Pack-a-Punched look or name on hover any more: user, 2026-11-30 "no need to show the pap versions")
+            (ZButton b, RawImage pic, TextMeshProUGUI state, Image tick) Card(string key, string name, int i, Action click)
+            {
+                WonderLooks.TryGetValue(key, out var look);
+                ZButton b = ZombiesUi.Button(grid, "Wonder " + key, "", 22f, click);
+                b.ClickSound = null;
+                const float picH = 190f;
+                RectTransform picRt = ZombiesUi.Rect(b.transform, "Picture");
+                picRt.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -16f), new Vector2(cw - 32f, picH));
+                RawImage pic = picRt.gameObject.AddComponent<RawImage>();
+                pic.raycastTarget = false;
+                Texture2D plain = look.folder != null ? WonderPic(look.folder, look.plain) : null;
+                pic.texture = plain;
+                pic.enabled = plain != null;
+                if (plain != null)
+                {
+                    // The picture fitted inside the space, its own proportions kept
+                    float aspect = plain.width / (float)Mathf.Max(1, plain.height);
+                    float pw = cw - 32f, ph = picH;
+                    if (pw / ph > aspect)
+                        pw = ph * aspect;
+                    else
+                        ph = pw / aspect;
+                    picRt.sizeDelta = new Vector2(pw, ph);
+                    picRt.anchoredPosition = new Vector2(0f, -16f - (picH - ph) / 2f);
+                }
+                TextMeshProUGUI title = ZombiesUi.Text(b.transform, "Name", name.ToUpperInvariant(), 26f, ZombiesUi.Ink, TextAlignmentOptions.Center, true, 1f);
+                title.raycastTarget = false;
+                title.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -216f), new Vector2(cw - 20f, 34f));
+                TextMeshProUGUI blurb = ZombiesUi.Text(b.transform, "Blurb", look.blurb ?? "", 17f, ZombiesUi.Dim, TextAlignmentOptions.Center);
+                blurb.enableWordWrapping = true;
+                blurb.raycastTarget = false;
+                blurb.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -254f), new Vector2(cw - 28f, 52f));
+                TextMeshProUGUI state = ZombiesUi.Text(b.transform, "State", "", 19f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 1f);
+                state.raycastTarget = false;
+                state.rectTransform.Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 16f), new Vector2(cw - 20f, 28f));
+                // A green dot in the corner when it's in
+                Image tick = ZombiesUi.Img(b.transform, "Tick", ZombiesUi.Dot, ZombiesUi.Ready, false);
+                tick.raycastTarget = false;
+                tick.rectTransform.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-14f, -14f), new Vector2(18f, 18f));
+                return (b, pic, state, tick);
+            }
+            // The Ray Gun: always in, nothing to pick
+            var ray = Card("raygun", "Ray Gun", 0, () => ZombiesUi.Sound("denied"));
+            ray.b.Selected = true;
+            ray.state.text = "ALWAYS IN";
+            ray.state.color = ZombiesUi.Gold;
+            ray.tick.color = ZombiesUi.Gold;
             for (int i = 0; i < specials.Count; i++)
             {
                 ZombiesWonder.Special s = specials[i];
-                ZButton b = ZombiesUi.Button(w, "Wonder " + s.Key, s.Name, 24f, () =>
+                var c = Card(s.Key, s.Name, i + 1, () =>
                 {
                     // With ANY NUMBER on, every one is in: nothing to tick
                     if (ZombiesWonder.MyAny)
+                    {
+                        ZombiesUi.Sound("denied");
                         return;
+                    }
                     ZombiesUi.Sound(ZombiesWonder.Toggle(s.Key) ? "toggle" : "denied");
                     Refresh();
                 });
-                b.ClickSound = null;
-                ((RectTransform)b.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -128f - i * 66f), new Vector2(520f, 56f));
-                rows.Add((s, b));
+                rows.Add((s, c.b, c.pic, c.state, c.tick));
             }
             any = ZombiesUi.Button(w, "Wonder any", "Any number", 22f, () =>
             {
@@ -1440,17 +2204,66 @@ namespace KennerZombies
                 Refresh();
             });
             any.ClickSound = "toggle";
-            ((RectTransform)any.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -140f - specials.Count * 66f), new Vector2(520f, 52f));
+            ((RectTransform)any.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f - viewH - 18f), new Vector2(620f, 56f));
             if (specials.Count == 0)
             {
                 TextMeshProUGUI none = ZombiesUi.Text(w, "None", "No other wonder weapon mods are installed.", 20f, ZombiesUi.Faint, TextAlignmentOptions.Center);
-                none.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -130f), new Vector2(660f, 30f));
+                none.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f - viewH - 18f), new Vector2(660f, 30f));
                 any.gameObject.SetActive(false);
             }
             ZButton done = ZombiesUi.Button(w, "Done", "Done", 24f, () => CloseModal(true));
             done.ClickSound = "back";
-            ((RectTransform)done.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f), new Vector2(300f, 56f));
+            ((RectTransform)done.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 24f), new Vector2(320f, 56f));
             Refresh();
+        }
+
+        // ----- DR. K'S LAB (user, 2026-11-26): where Dr. K points will be spent. For now the balance and what's coming -----
+
+        private void OpenLabWindow()
+        {
+            RectTransform m = OpenModal("lab", null, 0.75f);
+            ZombiesUi.Sound("open");
+            ZombiesXp.RefreshBalance(0f);
+            RectTransform w = Window(m, "DR. K'S LAB", new Vector2(980f, 640f));
+            TextMeshProUGUI name = ZombiesUi.Text(w, "PointsName", "YOUR DR. K POINTS", 22f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 2f);
+            name.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -96f), new Vector2(900f, 30f));
+            TextMeshProUGUI value = ZombiesUi.Text(w, "Points", ZombiesXp.Balance.HasValue ? ZombiesXp.Balance.Value.ToString("N0") : "-", 64f, ZombiesUi.Gold, TextAlignmentOptions.Center, true, 3f);
+            value.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -128f), new Vector2(900f, 80f));
+            TextMeshProUGUI banked = ZombiesUi.Text(w, "Banked", "", 20f, ZombiesUi.Faint, TextAlignmentOptions.Center);
+            banked.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -210f), new Vector2(900f, 28f));
+            ZombiesUi.Line(w, new Color(1f, 1f, 1f, 0.14f), 250f, 60f);
+            TextMeshProUGUI soon = ZombiesUi.Text(w, "Soon",
+                "Dr. K is still setting up his lab.\nEarn Dr. K points in every zombies match: rounds, kills, headshots, revives and escaping by the exfil all add up. Going down costs you.",
+                22f, ZombiesUi.Ink, TextAlignmentOptions.Center);
+            soon.enableWordWrapping = true;
+            soon.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -280f), new Vector2(860f, 200f));
+            // The numbers fill in once the server answers
+            w.gameObject.AddComponent<LabNumbers>().Init(value, banked);
+            ZButton done = ZombiesUi.Button(w, "Done", "Back", 24f, () => CloseModal(true));
+            done.ClickSound = "back";
+            ((RectTransform)done.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f), new Vector2(300f, 56f));
+        }
+
+        private class LabNumbers : MonoBehaviour
+        {
+            private TextMeshProUGUI _value, _banked;
+            private string _shown;
+
+            public void Init(TextMeshProUGUI value, TextMeshProUGUI banked)
+            {
+                _value = value;
+                _banked = banked;
+            }
+
+            private void Update()
+            {
+                string v = ZombiesXp.Balance.HasValue ? ZombiesXp.Balance.Value.ToString("N0") : "-";
+                if (v == _shown || _value == null)
+                    return;
+                _shown = v;
+                _value.text = v;
+                _banked.text = ZombiesXp.Balance.HasValue ? $"from {ZombiesXp.BankedMatches:N0} match{(ZombiesXp.BankedMatches == 1 ? "" : "es")}" : "the server hasn't answered yet";
+            }
         }
 
         // ---------- The wonder weapons panel: which ones this match's box holds ----------

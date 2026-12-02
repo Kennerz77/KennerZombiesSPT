@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using EFT;
 using EFT.Ballistics;
@@ -25,7 +25,7 @@ namespace KennerZombies
         private static bool _inShot, _sally;
         private const string M32 = "6275303a9f372d6ea97f9ec7";
         private static float _armTime;
-        private static object _template;
+        private static AmmoTemplate _template;
         private static string _ownEffect;
 
         public static void Patch(Harmony harmony)
@@ -41,6 +41,94 @@ namespace KennerZombies
                 prefix: new HarmonyMethod(typeof(ZombiesSally), nameof(Smaller)) { priority = Priority.Last });
             harmony.Patch(AccessTools.Method(typeof(Systems.Effects.Effects), nameof(Systems.Effects.Effects.EmitGrenade)),
                 prefix: new HarmonyMethod(typeof(ZombiesSally), nameof(OwnEffect)) { priority = Priority.Last });
+            harmony.Patch(AccessTools.Method(typeof(Player.FirearmController), nameof(Player.FirearmController.InitiateShot)),
+                postfix: new HarmonyMethod(typeof(ZombiesSally), nameof(Fired)));
+        }
+
+        // ---------- Point blank (user, 2026-11-27: "nades from it should explode even if shot at the floor beneath the player
+        // on impact"): a shell fired at something within reach that hasn't gone off a moment later is set off there ----------
+
+        private const float PointBlank = 4f;
+        private static float _lastBoom = -10f;
+
+        private static void Fired(Player.FirearmController __instance, object[] __args)
+        {
+            try
+            {
+                if (!ZombiesMatch.Active || __instance == null)
+                    return;
+                Player me = Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer;
+                Item weapon = __instance.Item;
+                if (me == null || !ReferenceEquals(me.HandsController, __instance) || weapon?.TemplateId.ToString() != M1911A1 || !ZombiesPaP.Infused(weapon))
+                    return;
+                Item ammo = __args.Length > 1 ? __args[1] as Item : null;
+                // Sally's grenade round is only swapped in when the shot is built (the PaP mod's CreateShot): here the gun
+                // still fires its .45, so the check is the gun (this test of the ammo kept the backstop from ever running:
+                // user, 2026-11-30, shells fired straight down never went off)
+                if (__args.Length < 4 || !(__args[2] is Vector3 from) || !(__args[3] is Vector3 dir) || !ZombiesPaP.IsSally(weapon))
+                {
+                    ZombiesDebug.Log($"Sally point blank: not a Sally shot (args {__args.Length}, ammo {ammo?.TemplateId}, sally {ZombiesPaP.IsSally(weapon)})");
+                    return;
+                }
+                // The barrel through the floor: the shell starts past it, so it's set off on it
+                if (!ZombiesWarMachine.BarrelPast(me, from, out RaycastHit hit)
+                    && !Physics.Raycast(from, dir.normalized, out hit, PointBlank, LayersMaskController.HighPolyWithTerrainMask, QueryTriggerInteraction.Ignore))
+                {
+                    ZombiesDebug.Log($"Sally point blank: nothing within {PointBlank} m of {from} along {dir.normalized}");
+                    return;
+                }
+                ZombiesDebug.Log($"Sally point blank: aimed at {hit.collider?.name} {hit.distance:0.0} m away, backstop armed");
+                ZombiesPlugin.Instance.StartCoroutine(Backstop(Time.time, hit.point, hit.normal, weapon));
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"Sally point blank: {e.Message}");
+            }
+        }
+
+        private static Vector3 _hitAt, _hitNormal;
+        private static Item _hitWeapon;
+        private static object _hitShot, _settledShot;
+        private static bool _mine;
+
+        private static System.Collections.IEnumerator Backstop(float firedAt, Vector3 at, Vector3 normal, Item weapon, float wait = 0.25f)
+        {
+            yield return new WaitForSeconds(wait);
+            if (!ZombiesMatch.Active || _lastBoom >= firedAt)
+            {
+                ZombiesDebug.Log($"Sally backstop: not needed (a blast at {_lastBoom:0.00}, fired {firedAt:0.00})");
+                yield break;
+            }
+            _lastBoom = Time.time;
+            // A dud at point blank: its small blast here
+            try
+            {
+                string look = SmallLook();
+                if (Comfort.Common.Singleton<Systems.Effects.Effects>.Instantiated && look != null)
+                    Comfort.Common.Singleton<Systems.Effects.Effects>.Instance.EmitGrenade(look, at + normal * 0.05f, normal, 1f);
+                ZombiesShells.SallyBlast(at, weapon);
+                ZombiesDebug.Log($"Sally: point-blank shell set off at {at} (it hadn't gone off)");
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"Sally backstop: {e.Message}");
+            }
+        }
+
+        // The small explosion Sally shows (user, 2026-11-27: "sally explosions too big visibly"): the F12 pick, else the
+        // 12.7 explosive round's pop, else the 40mm shell's own; only an effect the game has
+        private const string DefaultLook = "big_round_impact_explosive";
+        private static System.Collections.Generic.HashSet<string> _known;
+
+        private static string SmallLook()
+        {
+            if (_known == null || _known.Count == 0)
+                _known = new System.Collections.Generic.HashSet<string>(ZombiesThrowTuning.EffectNames());
+            string pick = ZombiesThrowTuning.Look(ZombiesThrowTuning.SallyLook);
+            foreach (string look in new[] { pick, DefaultLook, "smallgrenade_expl", _ownEffect })
+                if (!string.IsNullOrEmpty(look) && (_known.Count == 0 || _known.Contains(look)))
+                    return look;
+            return null;
         }
 
         /// <summary>Every game world type's own ShotDelegate (EFT's and any mod's subclasses, Fika's included).</summary>
@@ -75,16 +163,24 @@ namespace KennerZombies
                     || shotResult.Weapon?.TemplateId.ToString() == M32)
                     return;
                 _sally = shotResult.Weapon?.TemplateId.ToString() == M1911A1;
-                object boom = shotResult.Ammo.GetItemComponent<ExplosiveAmmoComponent>();
-                object template = boom == null ? null : Traverse.Create(boom).Property("Template").GetValue();
-                if (template == null)
+                // Where it hit, whoever fired it: a Sally shell of ours that the game doesn't set off here (a glancing hit
+                // on the floor ricochets; user, 2026-11-28: "should explode regardless of distance i shoot at the floor no
+                // explosion") is set off at this point once the shot is done (After)
+                _hitAt = shotResult.HitPoint;
+                _hitNormal = shotResult.HitNormal;
+                _hitWeapon = shotResult.Weapon;
+                _hitShot = shotResult;
+                _mine = shotResult.Player?.iPlayer?.ProfileId is string who && who == Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId;
+                ExplosiveAmmoComponent boom = shotResult.Ammo.GetItemComponent<ExplosiveAmmoComponent>();
+                // Typed, so a wrong name can't compile: Template is a field, and asking for it as a property always gave
+                // null, so the arming time was never skipped (user, 2026-12-01: shells at your feet never went off)
+                if (!(boom?.Template is AmmoTemplate template))
                     return;
-                Traverse t = Traverse.Create(template);
                 _inShot = true;
                 _template = template;
-                _armTime = t.Field("FuzeArmTimeSec").GetValue<float>();
-                _ownEffect = t.Field("ExplosionType").GetValue<string>();
-                t.Field("FuzeArmTimeSec").SetValue(0f);
+                _armTime = template.FuzeArmTimeSec;
+                _ownEffect = template.ExplosionType;
+                template.FuzeArmTimeSec = ZombiesWarMachine.NoArming;
                 // A teammate's shell landing here (their Fika copy): logged now and then, to see it's handled
                 string by = shotResult.Player?.iPlayer?.ProfileId;
                 if (by != null && by != Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId && Time.time > _nextTeamLog)
@@ -107,24 +203,38 @@ namespace KennerZombies
             _inShot = false;
             try
             {
-                Traverse.Create(_template).Field("FuzeArmTimeSec").SetValue(_armTime);
+                _template.FuzeArmTimeSec = _armTime;
             }
             catch
             {
             }
             _template = null;
+            // Once a shell: a ricochet comes through here again for the same shell
+            if (_sally && _mine && _hitWeapon != null && _hitAt != Vector3.zero && Time.time > _lastBoom && !ReferenceEquals(_hitShot, _settledShot))
+            {
+                _settledShot = _hitShot;
+                ZombiesPlugin.Instance.StartCoroutine(Backstop(Time.time, _hitAt, _hitNormal == Vector3.zero ? Vector3.up : _hitNormal, _hitWeapon, 0.05f));
+            }
+            _hitWeapon = null;
         }
 
         private static void Smaller(ref IExplosiveItem grenadeItem)
         {
+            if (_inShot && _sally)
+                _lastBoom = Time.time;
             if (_inShot && _sally && grenadeItem != null && !(grenadeItem is Scaled))
                 grenadeItem = new Scaled(grenadeItem, BlastScale);
         }
 
         private static void OwnEffect(ref string ename)
         {
-            if (_inShot && _sally && !string.IsNullOrEmpty(_ownEffect))
-                ename = _ownEffect;
+            if (_inShot && _sally)
+            {
+                // The cheat menu's pick, else a small explosion (not the hand grenade's the PaP mod swaps in)
+                string look = SmallLook();
+                if (!string.IsNullOrEmpty(look))
+                    ename = look;
+            }
         }
 
         private sealed class Scaled : IExplosiveItem

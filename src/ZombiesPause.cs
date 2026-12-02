@@ -96,7 +96,7 @@ namespace KennerZombies
                 }
                 return;
             }
-            if (menu && !MapEditor.IsOpen)
+            if (menu && !MapEditor.IsOpen && SoloPauses)
             {
                 _closedSince = -1f;
                 _resumeAt = -1f;
@@ -162,7 +162,24 @@ namespace KennerZombies
 
         // Solo pause (Esc freezes it) only with one player on this game's own match; a Fika headless match is always
         // a team match (its host is nobody's game), even down to one player
-        private static bool Solo => !ZombiesNet.HeadlessMatch && ZombiesTeam.List().Count <= 1;
+        /// <summary>Playing alone (Fika's own solo raid counts: ZombiesNet.Online is on there too).</summary>
+        public static bool Solo => !ZombiesNet.HeadlessMatch && ZombiesTeam.List().Count <= 1;
+
+        private const string SoloPauseKey = "KZ_SoloPause";
+
+        /// <summary>Solo: Esc's menu pauses the match (the menu's GAME PAUSE toggle, remembered; on by default).</summary>
+        public static bool SoloPauses
+        {
+            get => PlayerPrefs.GetInt(SoloPauseKey, 1) != 0;
+            set
+            {
+                PlayerPrefs.SetInt(SoloPauseKey, value ? 1 : 0);
+                PlayerPrefs.Save();
+                // Turned off with the menu up: play carries straight on behind it
+                if (!value && _frozen)
+                    Unfreeze();
+            }
+        }
 
         /// <summary>
         /// Who has the Pause match button: the host's game, or in a Fika headless match the leader (player 1: the team

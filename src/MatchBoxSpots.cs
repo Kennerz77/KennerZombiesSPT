@@ -85,12 +85,41 @@ namespace KennerZombies
             if (choices.Count == 0)
                 choices = Enumerable.Range(0, _places.Count).Where(i => i != nearest || _places.Count == 1).ToList();
             int start = fixedSpot >= 0 && fixedSpot < _places.Count ? fixedSpot : choices[Dice.Next(0, choices.Count)];
+            CarveSpots(prefab);
             Box = Object.Instantiate(prefab).AddComponent<MysteryBox>();
             Box.Match = this;
             Box.Init(start, _places[start]);
             for (int i = 0; i < _places.Count; i++)
                 ShowFake(i, i != start);
             ZombiesPlugin.Log.LogInfo($"Zombies match: mystery box at spot {start + 1} of {_places.Count} (spot {nearest + 1}, by the spawn, left out)");
+        }
+
+        // Every spot cut out of the navmesh, the box's body size (a box or its stand stands at each): only players were stopped
+        // by it, zombies' routes went straight through (user, 2026-11-30: "zombies do walk through the mystery box?")
+        private readonly List<GameObject> _carves = new List<GameObject>();
+
+        private void CarveSpots(GameObject prefab)
+        {
+            foreach (GameObject c in _carves)
+                if (c != null)
+                    Object.Destroy(c);
+            _carves.Clear();
+            BoxCollider body = prefab.transform.Find("Colliders")?.GetComponent<BoxCollider>();
+            Vector3 size = body != null ? Vector3.Scale(body.size, body.transform.localScale) * MysteryBox.BoxScale : new Vector3(1.6f, 1f, 0.8f);
+            Vector3 centre = body != null ? Vector3.Scale(body.center, body.transform.localScale) * MysteryBox.BoxScale : new Vector3(0f, 0.5f, 0f);
+            foreach (var (position, rotation) in _places)
+            {
+                var go = new GameObject("KZ_BoxSpotCarve");
+                go.transform.SetPositionAndRotation(position, rotation);
+                var o = go.AddComponent<UnityEngine.AI.NavMeshObstacle>();
+                o.shape = UnityEngine.AI.NavMeshObstacleShape.Box;
+                o.center = centre;
+                o.size = Vector3.Max(size, Vector3.one * 0.1f);
+                o.carving = true;
+                o.carveOnlyStationary = true;
+                _carves.Add(go);
+            }
+            ZombiesDebug.Log($"box spots cut out of the navmesh: {_places.Count}, {size.x:0.00} x {size.z:0.00} m");
         }
 
         /// <summary>The box to this spot at once (the host's pick), the stands at the rest.</summary>
@@ -112,7 +141,9 @@ namespace KennerZombies
         /// each goes as soon as nobody's using it (its spot's stand back).</summary>
         public void FireSale(bool on)
         {
-            if (on && _extra.Count == 0 && Box != null)
+            // A one-spot map has no other spot for a fire sale box: nothing to put out (without this check every
+            // power-up tick of the fire sale tried again and logged "0 more box(es) out": 6,679 lines on One Room)
+            if (on && _extra.Count == 0 && Box != null && _places.Count > 1)
             {
                 GameObject prefab = ZombiesAssets.Box();
                 if (prefab == null)

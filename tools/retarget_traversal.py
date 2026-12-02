@@ -45,7 +45,19 @@ DEFAULT_CLIPS = [
     # Shocked by the Wunderwaffe DG-2 (user 2026-11-16): stood up jerking, then down. Played in place (root unused)
     "ai_zm_dlc5_zombie_tesla_death_a", "ai_zm_dlc5_zombie_tesla_death_b", "ai_zm_dlc5_zombie_tesla_death_d",
     "ai_zm_dlc5_zombie_tesla_crawl_death_a", "ai_zm_dlc5_zombie_tesla_crawl_death_b",
+    # Reach-through attacks at a window (user 2026-11-26): an outside zombie swings in at a player close inside. In place
+    "ai_zombie_base_win_attack_arm_l_out", "ai_zombie_base_win_attack_arm_r_out",
 ]
+# Board tears (user 2026-11-26): per tear place (l / m / r across the window) and board (1-6, the same boards our window
+# is built from), the grab (steps up, hands on the board), the hold and the pull (rips it, steps back). The crawl set is
+# left out: its rig comes out 20-32 deg off the source (2026-11-26 test)
+DEFAULT_CLIPS += [f"ai_zombie_base_boardtear_aligned_{side}_{board}_{part}"
+                  for side in "lmr" for board in range(1, 7) for part in ("grab", "hold", "pull")]
+# Walk cycles for Dr. K's Lab's zombie walking by (user 2026-11-28: "the zombie walking past in the lab still looks
+# clunky"; the pack's BL_Walk had its feet 30-50 deg off). Arms up (au) and arms down (ad); seamless loops, root
+# motion = the clip's own ground speed (the Lab walks the body at it, so the feet don't slide)
+DEFAULT_CLIPS += [f"ai_zombie_base_walk_au_v{v}" for v in (1, 2, 3, 5, 6, 10, 12)]
+DEFAULT_CLIPS += [f"ai_zombie_base_walk_ad_v{v}" for v in (3, 4, 5)]
 
 # ---------------------------------------------------------------- maths (quaternions x, y, z, w; 3x3 as row lists)
 
@@ -378,8 +390,18 @@ def retarget(name, src_bones, tgt_bones, rest_pos, rest_rot, recorded):
     # was made for. The plugin lowers the lift to the real sill (ZombiesTraverse: vaulted far too high over 0.9 m sandbags)
     legs = [n for n in names if any(k in n for k in ("Calf", "Foot", "Toe"))]
     clear = max(min(W[n][1] for n in legs) + root_rows[f][1] for f, (_, W) in enumerate(poses))
+    # Its furthest reach: the frame where a palm is furthest forward (root motion included), as [time, x, y, z] in the
+    # clip's first-frame space. The plugin lines a board tear's grab up on its board with it (the hands on the board),
+    # and lands a window attack's hit at that moment (user 2026-11-26: board tears + reach-through attacks)
+    reach = None
+    for f, (_, W) in enumerate(poses):
+        turn = yaw_q(root_rows[f][3])
+        for palm in (H + "LPalm", H + "RPalm"):
+            p = add(tuple(root_rows[f][:3]), qrot(turn, W[palm]))
+            if reach is None or p[2] > reach[3]:
+                reach = [round(f / fps, 4), round(p[0], 4), round(p[1], 4), round(p[2], 4)]
     clip = {"name": short(name), "length": round((frames - 1) / fps, 4), "frames": frames, "loop": False, "speed": 0,
-            "clear": round(clear, 3), "rot": rot_rows, "hips": hips_rows, "root": root_rows}
+            "clear": round(clear, 3), "reach": reach, "rot": rot_rows, "hips": hips_rows, "root": root_rows}
     return clip, poses, fps
 
 def pelvis_shift(src_P, T, scale):

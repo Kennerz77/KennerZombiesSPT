@@ -22,7 +22,10 @@ namespace KennerZombies
     internal class ZombiesPaP : MonoBehaviour
     {
         public const int Price = 5000;
-        private const float InteractDistance = 2.4f, Churn = 4f, TakeWithin = 15f;
+
+        // Dr. K's Lab Bargain Bin: 4,000
+        private static int PriceNow => ZombiesPerkTree.PapPrice(Price);
+        private const float InteractDistance = 3f, Churn = 4f, TakeWithin = 15f;
         private const float JingleMin = 40f, JingleMax = 110f, HearJingleWithin = 25f;
         private readonly ZombiesInteraction _menu = new ZombiesInteraction();
         private AudioSource _jingle, _loop, _sting, _crunch;
@@ -53,8 +56,13 @@ namespace KennerZombies
 
         // The PaP mod's machine sequence (its hideout machine's states and the gun's path, in the model's own space)
         private const string IdleState = "p_zm_pap_idle", TakeGunState = "p_zm_pap_take_gun", WorkingState = "p_zm_pap_working", EjectGunState = "p_zm_pap_eject_gun";
-        private static readonly Vector3 GunFront = new Vector3(0f, 2.15f, 2.0f), GunInside = new Vector3(0f, 2.2f, 0.0f),
-            GunOut = new Vector3(0f, 2.15f, 0.9f), GunGone = new Vector3(0f, 2.2f, -0.7f);
+        // The Origins machine (Dr. K's Lab pick) has its mouth elsewhere in its own space: the PaP mod's Origins points.
+        // With the classic ones the gun rode through under it, out of sight (user, 2026-11-28: "the guns are too low")
+        private bool _originsModel;
+        private Vector3 GunFront => _originsModel ? new Vector3(0f, 3.3f, 3.4f) : new Vector3(0f, 2.15f, 2.0f);
+        private Vector3 GunInside => _originsModel ? new Vector3(0f, 3.35f, 0.6f) : new Vector3(0f, 2.2f, 0.0f);
+        private Vector3 GunOut => _originsModel ? new Vector3(0f, 3.3f, 2.4f) : new Vector3(0f, 2.15f, 0.9f);
+        private Vector3 GunGone => _originsModel ? new Vector3(0f, 3.35f, -0.2f) : new Vector3(0f, 2.2f, -0.7f);
         private const float IdleSpin = 60f, WorkingSpin = 780f;
 
         /// <summary>Another player's turn (ZombiesNet): 0 their gun goes in (its item), 1 they took it or it's gone.</summary>
@@ -92,11 +100,16 @@ namespace KennerZombies
 
         private void Start()
         {
+            ListenSally();
             Machines[Key] = this;
+            CrystalGlow(MatchCrystalGlow);
             Animator[] animators = GetComponentsInChildren<Animator>(true);
             _flag = animators.FirstOrDefault(a => a.gameObject.name == "pap_flag");
             _machine = animators.FirstOrDefault(a => a != _flag);
             Transform[] all = GetComponentsInChildren<Transform>(true);
+            _originsModel = all.Any(t => t.name.StartsWith("pap_machine_origins"));
+            if (_originsModel)
+                ZombiesPlugin.Log.LogInfo("Zombies PaP: Origins machine, its own gun path");
             _rollers = new[] { "j_rollers_large", "j_rollers_small" }.Select(n => all.FirstOrDefault(t => t.name == n)).Where(t => t != null).ToArray();
             _rollerRest = _rollers.Select(r => r.localRotation).ToArray();
             _spinTarget = IdleSpin;
@@ -169,6 +182,7 @@ namespace KennerZombies
                     RemoteDone();
                     return;
                 }
+                ZombiesAmmo.KeepFor(_gun, false);
                 ZombiesNet.PaPUse(Key, 1, null);
                 _gun = null;
                 _state = State.Idle;
@@ -194,6 +208,31 @@ namespace KennerZombies
                 Machines.Remove(Key);
             _menu.Reset();
             DropDisplay();
+            if (Machines.Count == 0)
+                CrystalGlow(1f);
+        }
+
+        // The Origins crystal's glow in a match (user, 2026-11-28: "origins camo extremely bright on the map"): its
+        // hideout-tuned glow swamped the gun into flat cyan on the dim maps. Turned down while a match machine stands
+        private const float MatchCrystalGlow = 0.4f;
+        private static MethodInfo _crystalGlow;
+        private static bool _crystalGlowLooked;
+
+        private static void CrystalGlow(float scale)
+        {
+            try
+            {
+                if (!_crystalGlowLooked)
+                {
+                    _crystalGlowLooked = true;
+                    _crystalGlow = AccessTools.TypeByName("PaPHideoutModule.PaPApi")?.GetMethod("SetCrystalGlowScale", BindingFlags.Public | BindingFlags.Static);
+                }
+                _crystalGlow?.Invoke(null, new object[] { scale });
+            }
+            catch (Exception e)
+            {
+                ZombiesPlugin.Log.LogWarning($"Zombies PaP: crystal glow not set ({e.InnerException?.Message ?? e.Message})");
+            }
         }
 
         // The rollers turning on top of the anims (after the Animator has posed them)
@@ -278,6 +317,17 @@ namespace KennerZombies
             DisplayAt(to);
         }
 
+        /// <summary>The dev file: its first option that can be used, as its prompt would (which one, or what it says).</summary>
+        internal string DevUse()
+        {
+            foreach ((string label, Action use) in Options().ToList())
+            {
+                use?.Invoke();
+                return (use != null ? "used: " : "can't: ") + label;
+            }
+            return "nothing offered";
+        }
+
         private IEnumerable<(string, Action)> Options()
         {
             if (!ZombiesMatch.PowerIsOn)
@@ -300,16 +350,34 @@ namespace KennerZombies
             Player me = ZombiesPlugin.CurrentPlayer(out _, out Player p) ? p : null;
             if (!(me?.HandsController?.Item is Weapon held) || ZombiesDowned.Mine != ZombiesDowned.State.Up)
                 yield return ("Pack-a-Punch (hold a gun)", null);
+            else if (Infused(held) && held.TemplateId.ToString() == M1911Tpl)
+            {
+                // The upgraded M1911 goes back in to switch between Mustang & Sally's grenades and plain upgraded bullets
+                // (user, 2026-11-27: "re-pap the 1911 to turn it back and forth")
+                // Each re-pack goes to the other one; only the plain rounds carry alternate ammo (user, 2026-12-01)
+                bool sally = IsSally(held);
+                string to = sally ? "plain upgraded rounds" : "Mustang & Sally (explosive)";
+                string alt = sally && ZombiesAltAmmo.Unlocked ? " with alternate ammo" : "";
+                yield return ($"Pack-a-Punch again: {to}{alt} ({RepackPrice})", ZombiesMatch.Afford(RepackPrice, () => Buy(me, held, true)));
+            }
+            // Alternate Ammo (Dr. K's Lab): a re-pack loads one of the types at random, never on a wonder weapon. The
+            // prompt just says re-pack and the price (user, 2026-12-01: don't name the current alternate ammo type)
+            else if (Infused(held) && ZombiesAltAmmo.Unlocked && !ZombiesAmmo.IsWonderWeapon(held))
+                yield return ($"Pack-a-Punch again ({RepackPrice})", ZombiesMatch.Afford(RepackPrice, () => Buy(me, held, true)));
             else if (Infused(held))
                 yield return ("Pack-a-Punch (already upgraded)", null);
             else
-                yield return ($"Pack-a-Punch {held.LocalizedName()} ({Price})", ZombiesMatch.Afford(Price, () => Buy(me, held)));
+                yield return ($"Pack-a-Punch {held.LocalizedName()} ({PriceNow})", ZombiesMatch.Afford(PriceNow, () => Buy(me, held)));
         }
 
-        private void Buy(Player me, Weapon held)
+        private void Buy(Player me, Weapon held, bool sallySwitch = false)
         {
-            if (_state != State.Idle || !ZombiesMatch.Spend(Price))
+            if (_state != State.Idle || !ZombiesMatch.Spend(sallySwitch ? RepackPrice : PriceNow))
                 return;
+            _sallySwitch = _repack = sallySwitch;
+            _paid = sallySwitch ? RepackPrice : PriceNow;
+            if (ZombiesMatch.Active && !sallySwitch)
+                ZombiesStats.Mine.PaPs++;
             _state = State.Churning;
             StartCoroutine(HandOver(me, held));
         }
@@ -335,13 +403,17 @@ namespace KennerZombies
                     ZombiesDebug.Log($"PaP gesture failed: {e.Message}");
                 }
             EquipmentSlot? from = SlotOf(me, held);
+            TellOriginsPick();
             ZombiesNet.PaPUse(Key, 0, held);
+            if (_repack)
+                ZombiesAmmo.KeepFor(held, true);
             var removed = ItemManipulator.Remove(held, me.InventoryController, false, true);
             if (!removed.Succeeded)
             {
                 ZombiesPlugin.Log.LogWarning($"Zombies PaP: couldn't take the {held.LocalizedName()}: {removed.Error}");
+                ZombiesAmmo.KeepFor(held, false);
                 ZombiesNet.PaPUse(Key, 1, null);
-                ZombiesMatch.AddPoints(Price);
+                ZombiesMatch.AddPoints(_paid);
                 _state = State.Idle;
                 ZombiesPerks.Rearm(me);
                 yield break;
@@ -366,7 +438,12 @@ namespace KennerZombies
             _crunch?.Play();
             yield return MakeDisplay(_gun);
             DisplayAt(GunFront);
-            float take = Mathf.Max(1f, Length(TakeGunState)), eject = Mathf.Max(1f, Length(EjectGunState));
+            // In wearing its owner's chosen camo (user, 2026-11-30: "guns going into the pap machine should have the players
+            // chosen camo on as it goes in"); the upgrade's camo replaces it on the way out
+            // ShowCamo leaves a gun the machine holds plain: ShowOwnCamo (PaP 2026-11-30+) paints the owner's pick anyway;
+            // an older PaP has no such method and Call does nothing
+            Call("ShowOwnCamo", _gun);
+            float take =Mathf.Max(1f, Length(TakeGunState)), eject = Mathf.Max(1f, Length(EjectGunState));
             Play(_machine, TakeGunState);
             yield return Ride(GunFront, GunInside, take);
             float work = Mathf.Max(0.5f, Churn - (Time.time - start) - eject);
@@ -409,7 +486,13 @@ namespace KennerZombies
             if (!_watching)
                 Infuse(_gun);
             else
+            {
+                // The Origins look is sent with the real gun's id, but the gun shown here is our own copy with another one:
+                // it came out in the classic look (seen 2026-12-01: look 0 here, the Origins looks on its owner's game)
+                if (_remoteOwner != null && OriginsPicks.Contains(_remoteOwner))
+                    SetOrigins(_gun.Id.ToString(), true);
                 MarkHere(_gun);
+            }
             if (_upgraded)
             {
                 DropDisplay();
@@ -441,6 +524,31 @@ namespace KennerZombies
         {
             _upgraded = false;
             Weapon gun = _gun;
+            // A re-pack: the same gun back. With Alternate Ammo bought, one of the types is loaded at random. The M1911
+            // comes out Sally (explosive) the first time, then every re-pack switches it: plain rounds with alternate ammo,
+            // Sally with none, plain again... (flipped on every game; user, 2026-12-01)
+            if (_sallySwitch && !_watching)
+            {
+                _sallySwitch = false;
+                bool m1911 = gun.TemplateId.ToString() == M1911Tpl;
+                bool off = m1911 && IsSally(gun);
+                if (m1911 && !off)
+                    ZombiesAltAmmo.Unload(gun);
+                else if (ZombiesAltAmmo.Unlocked && !ZombiesAmmo.IsWonderWeapon(gun))
+                    ZombiesAltAmmo.Load(gun);
+                if (!m1911)
+                    yield break;
+                SetSallyOff(gun.Id.ToString(), off);
+                try
+                {
+                    ZombiesNet.SendMod(SallyChannel, System.Text.Encoding.UTF8.GetBytes((off ? "1" : "0") + gun.Id));
+                }
+                catch
+                {
+                }
+                ZombiesPlugin.Log.LogInfo($"Zombies PaP: the M1911 now fires {(off ? "plain upgraded rounds" : "Mustang & Sally's grenades")}");
+                yield break;
+            }
             BoxGuns.Gun table = _watching ? ZombiesGunTable.Guess(gun) : ZombiesGunTable.Of(gun);
             if (table?.Pap != null && table.Pap["tpl"] != null && !ZombiesAmmo.IsWonderWeapon(gun))
             {
@@ -448,7 +556,12 @@ namespace KennerZombies
                 Magazine mag = null;
                 try
                 {
-                    if (BoxGuns.BuildItem(table.Pap, out Newtonsoft.Json.Linq.JObject magPart) is Weapon w)
+                    // The player's attachments go on over the upgrade's (where it has the same slot) only when they chose
+                    // that for the gun in Customise (user, 2026-11-26); else, and on a gun watched in someone else's game,
+                    // it's upgraded as Pack-a-Punch builds it
+                    // The upgrade's own parts, with the player's optic on it where it fits (user, 2026-11-26); not on a gun
+                    // watched in someone else's game
+                    if (BoxGuns.BuildItem(_watching ? table.Pap : ZombiesAttachments.ApplyOptics(table.Id, table.Pap), out Newtonsoft.Json.Linq.JObject magPart) is Weapon w)
                     {
                         built = w;
                         mag = BoxGive.MakeMagazine(w, magPart);
@@ -513,39 +626,34 @@ namespace KennerZombies
             ZombiesNet.PaPUse(Key, 1, null);
             // Its mags half as big again, full, and the bigger stock behind them
             ZombiesAmmo.GrowPaPMags(me);
-            ZombiesAmmo.TopUpMag(gun);
-            ZombiesAmmo.FillGun(gun);
-            // Its underbarrel launcher (the M16's M203) loaded, with its spare rounds
-            StartCoroutine(ZombiesUbgl.Fill(me, gun, "Pack-a-Punch"));
-            ZombiesVox.Say("pap", 1f, 5f);
-            // Cocked as it comes out (as a box gun): its mag taken out and the chamber emptied, then EFT's reload from
-            // empty puts it back and racks it once it's in the hands
-            Magazine mag = gun.GetCurrentMagazine();
-            bool rack = BoxGive.RackOnDraw && mag != null && !ZombiesAmmo.IsWonderWeapon(gun) && !(gun is Revolver) && !(mag is CylinderMagazine);
-            // Rack only (F12 "Cock with the mag already in"): loaded as it is, EFT's misfire clear racks it in the hands
-            bool clear = rack && BoxGive.RackOnly && gun.Chambers.Length > 0 && !(gun is Revolver);
-            if (clear)
-                rack = false;
-            // No chamber (open-bolt belt-feds: the RPD, M60): nothing to rack, the box stays in (user, 2026-11-10: the
-            // PaP'd RPD came out without its box, needing a reload, and the other player never saw the box on it)
-            if (gun.Chambers.Length == 0)
-                rack = false;
-            if (rack)
+            // Only the first Pack-a-Punch: a re-pack gives none (user, 2026-12-01: "if its 0/0 and you repack you stay 0/0")
+            bool fresh = !_repack;
+            ZombiesAmmo.KeepFor(gun, false);
+            if (fresh)
             {
-                gun.GetMagazineSlot()?.RemoveItemWithoutRestrictions();
-                foreach (Slot chamber in gun.Chambers)
-                    if (chamber.ContainedItem != null)
-                        chamber.RemoveItemWithoutRestrictions();
+                ZombiesAmmo.TopUpMag(gun);
+                ZombiesAmmo.FillGun(gun);
+                // Its underbarrel launcher (the M16's M203) loaded, with its spare rounds
+                StartCoroutine(ZombiesUbgl.Fill(me, gun, "Pack-a-Punch"));
+            }
+            ZombiesVox.Say("pap", 1f, 5f);
+            // Loaded as it comes out (a round chambered from its own mag: a re-pack's count stays as it was), then its chamber
+            // emptied into the mag again so EFT's draw racks it as it's pulled (ZombiesCock)
+            Magazine mag = gun.GetCurrentMagazine();
+            if (mag != null && gun.Chambers.Length > 0 && gun.Chambers[0].ContainedItem == null && mag.Count > 0)
+            {
+                ZombiesReload.Chamber(gun, mag);
+                if (fresh)
+                    ZombiesAmmo.TopUpMag(gun);
             }
             // A Fika headless host refuses drawing a gun it hasn't got yet
             yield return ZombiesNet.UntilHostHas(gun, "Pack-a-Punched gun");
             ZombiesAmmo.BootUpIfRaygun(gun);
+            ZombiesCock.Ready(me, gun, fresh);
             me.SetInHands(gun, result =>
             {
-                if (rack && !result.Failed)
-                    ZombiesPlugin.Instance.StartCoroutine(BoxGive.Rack(me, gun, mag, gun.LocalizedName()));
-                else if (clear && !result.Failed)
-                    ZombiesPlugin.Instance.StartCoroutine(BoxGive.RackOnlyClear(me, gun, gun.LocalizedName()));
+                if (result.Failed)
+                    ZombiesPlugin.Log.LogWarning($"Zombies PaP: drawing the {gun.LocalizedName()} failed: {result.Error}");
             });
             ZombiesPlugin.Log.LogInfo($"Zombies PaP: {gun.LocalizedName()} upgraded, in {slot.ID}");
         }
@@ -556,6 +664,133 @@ namespace KennerZombies
                 if (me.InventoryController.Inventory.Equipment.GetSlot(s).ContainedItem == item)
                     return s;
             return null;
+        }
+
+        // ---------- The M1911: Mustang & Sally or plain upgraded rounds (the PaP mod's PaPApi.SetSallyOff) ----------
+
+        public const int RepackPrice = 2500;
+        private const string M1911Tpl = "5e81c3cbac2bb513793cdc75", SallyChannel = "kz_sally";
+        private bool _sallySwitch;
+        // This go is a re-pack (_sallySwitch is cleared halfway): no ammo with it
+        private bool _repack;
+        private int _paid = Price;
+        private static MethodInfo _isSally, _setSallyOff;
+        private static bool _sallyLooked, _sallyListening;
+
+        internal static void LookSally()
+        {
+            if (_sallyLooked)
+                return;
+            _sallyLooked = true;
+            Type api = AccessTools.TypeByName("PaPHideoutModule.PaPApi");
+            _isSally = api?.GetMethod("IsSally", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(Item) }, null);
+            _setSallyOff = api?.GetMethod("SetSallyOff", BindingFlags.Public | BindingFlags.Static);
+            // In a zombies match the Pack-a-Punched M1911 is Mustang & Sally whatever the PaP mod's own cheat setting says
+            // (it was off on a fresh install: the M1911 fired plain bullets, 2026-11-30 test). Older PaP: no such method
+            try
+            {
+                api?.GetMethod("SetSallyWhen", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, new object[] { (Func<bool>)(() => ZombiesMatch.Active) });
+            }
+            catch (Exception e)
+            {
+                ZombiesPlugin.Log.LogWarning($"Zombies PaP: couldn't turn Mustang & Sally on for matches ({e.InnerException?.Message ?? e.Message})");
+            }
+            if (_setSallyOff == null)
+                ZombiesPlugin.Log.LogInfo("Zombies PaP: the PaP mod can't switch Sally off (older build): the M1911 stays Mustang & Sally");
+        }
+
+        /// <summary>A Pack-a-Punched M1911 firing Sally's grenades now (an older PaP mod: every PaP'd M1911).</summary>
+        public static bool IsSally(Item gun)
+        {
+            if (gun == null || gun.TemplateId.ToString() != M1911Tpl || !Infused(gun))
+                return false;
+            LookSally();
+            try
+            {
+                return _isSally == null || (bool)_isSally.Invoke(null, new object[] { gun });
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static void SetSallyOff(string id, bool off)
+        {
+            LookSally();
+            try
+            {
+                _setSallyOff?.Invoke(null, new object[] { id, off });
+            }
+            catch (Exception e)
+            {
+                ZombiesPlugin.Log.LogWarning($"Zombies PaP: Sally switch failed ({e.InnerException?.Message ?? e.Message})");
+            }
+        }
+
+        private const string OriginsChannel = "kz_paporigins";
+        private const string PickPrefix = "pick:";
+
+        // The teammates whose Lab pick is the Origins look (their profile ids), told as their gun goes in
+        private static readonly HashSet<string> OriginsPicks = new HashSet<string>();
+
+        private static void TellOriginsPick()
+        {
+            try
+            {
+                ZombiesNet.SendMod(OriginsChannel, System.Text.Encoding.UTF8.GetBytes(PickPrefix + (ZombiesLab.Active("pap_origins") ? "1" : "0")));
+            }
+            catch (Exception e)
+            {
+                ZombiesDebug.Log($"PaP look not sent: {e.Message}");
+            }
+        }
+
+        private static void OriginsMessage(string from, string text)
+        {
+            if (!text.StartsWith(PickPrefix))
+                SetOrigins(text, true);
+            else if (string.IsNullOrEmpty(from))
+                return;
+            else if (text == PickPrefix + "1")
+                OriginsPicks.Add(from);
+            else
+                OriginsPicks.Remove(from);
+        }
+
+        private static MethodInfo _setOrigins, _repaint;
+
+        private static void SetOrigins(string id, bool on)
+        {
+            try
+            {
+                Type api = AccessTools.TypeByName("PaPHideoutModule.PaPApi");
+                _setOrigins = _setOrigins ?? api?.GetMethod("SetOriginsForSession", BindingFlags.Public | BindingFlags.Static);
+                _repaint = _repaint ?? api?.GetMethod("Repaint", BindingFlags.Public | BindingFlags.Static);
+                if (_setOrigins == null)
+                    return;
+                _setOrigins.Invoke(null, new object[] { id, on });
+                _repaint?.Invoke(null, null);
+            }
+            catch (Exception e)
+            {
+                ZombiesPlugin.Log.LogWarning($"Zombies PaP: Origins look not set ({e.InnerException?.Message ?? e.Message})");
+            }
+        }
+
+        /// <summary>Teammates' M1911 switches, heard on every game (their shots are built here too under Fika).</summary>
+        internal static void ListenSally()
+        {
+            if (_sallyListening)
+                return;
+            _sallyListening = true;
+            ZombiesNet.ListenMod(OriginsChannel, (from, data) => OriginsMessage(from, System.Text.Encoding.UTF8.GetString(data ?? new byte[0])));
+            ZombiesNet.ListenMod(SallyChannel, (from, data) =>
+            {
+                string text = System.Text.Encoding.UTF8.GetString(data ?? new byte[0]);
+                if (text.Length > 1)
+                    SetSallyOff(text.Substring(1), text[0] == '1');
+            });
         }
 
         // ---------- The PaP mod ----------
@@ -582,6 +817,20 @@ namespace KennerZombies
             return false;
         }
 
+        /// <summary>
+        /// Whose gun a machine has in it right now (it's out of their inventory then, so the gun's own owner is gone):
+        /// a teammate's turn names them, else it's ours. Null: no machine holds it.
+        /// </summary>
+        internal static string OwnerInMachine(Item gun)
+        {
+            if (gun == null)
+                return null;
+            foreach (ZombiesPaP m in Machines.Values)
+                if (m != null && m._gun != null && m._gun.Id == gun.Id)
+                    return m._remoteOwner ?? Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId;
+            return null;
+        }
+
         public static bool Infused(Item gun)
         {
             Look();
@@ -605,6 +854,19 @@ namespace KennerZombies
             catch (Exception e)
             {
                 ZombiesPlugin.Log.LogWarning($"Zombies PaP: couldn't infuse ({e.Message})");
+            }
+            // The Lab's Paint Job pick: Origins' crystal and plating on the guns this player upgrades (user, 2026-11-27),
+            // told to the others so they see it too
+            if (ZombiesLab.Active("pap_origins"))
+            {
+                SetOrigins(gun.Id.ToString(), true);
+                try
+                {
+                    ZombiesNet.SendMod(OriginsChannel, System.Text.Encoding.UTF8.GetBytes(gun.Id.ToString()));
+                }
+                catch
+                {
+                }
             }
             // Every other game (the host too): its camo, sounds and tracers there, the Ray Gun's x2 on the host
             ZombiesNet.PaPInfused(gun.Id.ToString());

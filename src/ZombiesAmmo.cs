@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -36,11 +36,43 @@ namespace KennerZombies
         private static Dictionary<string, int> _reserves; // weapon template -> the original reserve
         private static float _nextSpare;
         private static int _shownMag = -1, _shownReserve;
+
+        // A gun being racked as it's pulled (ZombiesCock): its count shown as it will be after, the whole way through (user,
+        // 2026-12-02: "i dont want it to lose a bullet when racking ... seeing it go 30 < 29 < 30")
+        private static readonly Dictionary<string, int> ShownWhileRacking = new Dictionary<string, int>();
+
+        internal static void HoldShown(Weapon w, int count)
+        {
+            if (w != null)
+                ShownWhileRacking[w.Id] = count;
+        }
+
+        internal static void ReleaseShown(Weapon w)
+        {
+            if (w != null)
+                ShownWhileRacking.Remove(w.Id);
+        }
         private static bool _cylReloading;
         private static string _shownGun;
 
+        // Guns in Pack-a-Punch for a re-pack: their spare and reserve wait for them (SweepSpares would throw them away, and
+        // the gun would come back with a full reserve)
+        private static readonly HashSet<string> InMachine = new HashSet<string>();
+
+        public static void KeepFor(Weapon w, bool on)
+        {
+            if (w == null)
+                return;
+            if (on)
+                InMachine.Add(w.Id);
+            else
+                InMachine.Remove(w.Id);
+        }
+
         public static void Reset()
         {
+            ShownWhileRacking.Clear();
+            InMachine.Clear();
             Guns.Clear();
             _shownMag = -1;
         }
@@ -86,17 +118,18 @@ namespace KennerZombies
         }
 
         /// <summary>
-        /// The last stand: this gun gets exactly this many rounds (one in the chamber, the rest in its mag) and no reserve
-        /// or spare. What it had is returned, to give back with ReleaseLastStand.
+        /// The last stand: this gun gets exactly this many rounds (one in the chamber, the rest in its mag), no spare, and
+        /// <paramref name="reserve"/> behind it (none, but a plain M1911's starting reserve). What it had is returned, to
+        /// give back with ReleaseLastStand.
         /// </summary>
-        public static object HoldForLastStand(Player player, Weapon w, int rounds)
+        public static object HoldForLastStand(Player player, Weapon w, int rounds, int reserve = 0)
         {
             if (!Guns.TryGetValue(w.Id, out GunAmmo gun))
                 Guns[w.Id] = gun = new GunAmmo { Reserve = ReserveFor(w), AmmoTemplate = w.Template.defAmmo };
             Magazine inGun = w.GetCurrentMagazine();
             Magazine spare = gun.Spare != null ? Find<Magazine>(player.InventoryController, gun.Spare) : null;
             var held = new Held { Reserve = gun.Reserve, Spare = spare?.Count ?? 0, Mag = (inGun?.Count ?? 0) + (w.Chambers.Length > 0 && w.Chambers[0].ContainedItem != null ? 1 : 0) };
-            gun.Reserve = 0;
+            gun.Reserve = reserve;
             if (spare != null)
                 SetRounds(spare, 0, gun.AmmoTemplate);
             if (inGun != null)
@@ -212,6 +245,32 @@ namespace KennerZombies
             {
                 ZombiesPlugin.Log.LogWarning($"Zombies ammo: Max Ammo couldn't load the held gun ({e.Message})");
             }
+        }
+
+        /// <summary>The dev file: exactly this many rounds in the mag, an empty chamber when none, this reserve, no spare.</summary>
+        internal static void DevSet(Player me, Weapon w, int inMag, int reserve)
+        {
+            Magazine mag = w.GetCurrentMagazine();
+            if (mag != null)
+                SetRounds(mag, inMag, w.Template.defAmmo);
+            if (inMag == 0)
+                foreach (Slot chamber in w.Chambers)
+                    if (chamber.ContainedItem != null)
+                        chamber.RemoveItemWithoutRestrictions();
+            Empty(me);
+            SetReserve(w, reserve);
+            _shownMag = -1;
+        }
+
+        /// <summary>The dev file: every round this gun has (chambers, mag, spare or loose stack, reserve).</summary>
+        internal static string DevCount(Player me, Weapon w)
+        {
+            int chamber = w.Chambers.Count(c => c.ContainedItem is Ammo), mag = w.GetCurrentMagazine()?.Count ?? 0;
+            if (!Guns.TryGetValue(w.Id, out GunAmmo gun))
+                return $"chamber {chamber}, mag {mag}, not counted yet";
+            int spare = gun.Spare == null ? 0 : Find<Magazine>(me.InventoryController, gun.Spare)?.Count
+                ?? Find<Ammo>(me.InventoryController, gun.Spare)?.StackObjectsCount ?? 0;
+            return $"chamber {chamber}, mag {mag}, spare {spare}, reserve {gun.Reserve}, total {chamber + mag + spare + gun.Reserve}";
         }
 
         /// <summary>The gun's mag full again (its reserve untouched): the starting M1911 racked, then 7 in the mag + 1 = 8.</summary>
@@ -359,6 +418,8 @@ namespace KennerZombies
             _shownMag = inGun?.Count ?? 0;
             if (weapon.Chambers.Length > 0 && weapon.Chambers[0].ContainedItem != null)
                 _shownMag++;
+            if (ShownWhileRacking.TryGetValue(weapon.Id, out int racking))
+                _shownMag = racking;
             _shownReserve = gun.Reserve + (spare?.Count ?? 0);
         }
 
@@ -509,6 +570,12 @@ namespace KennerZombies
                 }
             }
             bool raygun = weapon.TemplateId.ToString() == RaygunId;
+            // A top-up replaces the pile's copy on the other games (TellHost). Their copy of this reload runs behind ours
+            // (the network, their animation speed): replaced as ours ended, the headless's reload lost its shells and
+            // FikaTest2's M870 vanished on every draw after (2026-12-02, release test). So none until a while after.
+            if (reloading)
+                _topUpAfter = Time.time + TopUpAfterReload;
+            bool settling = reloading || Time.time < _topUpAfter;
             if (stack != null && raygun)
             {
                 // The Ray Gun's reserve is shots (the original's 160); the pile is full cells of ten taken from it
@@ -516,7 +583,7 @@ namespace KennerZombies
                 // Never mid-reload: the host's copy of the pile is replaced on a top-up (TellHost), and replacing it
                 // while its reload was taking rounds from it aborted the reload there (the pump shotgun vanished from
                 // the hands after a reload, user 2026-11-10)
-                if (cells > 0 && !reloading)
+                if (cells > 0 && !settling)
                 {
                     stack.StackObjectsCount += cells;
                     if (ZombiesDebug.InfiniteAmmo?.Value != true)
@@ -528,7 +595,7 @@ namespace KennerZombies
             else if (stack != null)
             {
                 int take = Mathf.Min(Mathf.Max(stack.StackMaxSize, 1) - stack.StackObjectsCount, gun.Reserve);
-                if (take > 0 && !reloading)
+                if (take > 0 && !settling)
                 {
                     stack.StackObjectsCount += take;
                     if (ZombiesDebug.InfiniteAmmo?.Value != true)
@@ -537,11 +604,40 @@ namespace KennerZombies
                     ZombiesDebug.Log($"ammo: loose stack topped up by {take}, reserve {gun.Reserve}");
                 }
             }
+            // The War Machine: a 40mm shell stacks one to an item, so the one pile held one shell and EFT's reload loaded
+            // just that one (the rest filled in at once after: user, 2026-11-26 "only reloads one and then the mag
+            // fills"). A shell lies ready for every chamber, so EFT's own reload loads each one, shell by shell
+            List<Ammo> piles = null;
+            if (tube is CylinderMagazine cylPiles && cylPiles.Camoras != null && !string.IsNullOrEmpty(gun.AmmoTemplate))
+            {
+                piles = LoosePiles(inventory, gun.AmmoTemplate);
+                if (!reloading && Time.time >= _nextPiles)
+                {
+                    _nextPiles = Time.time + 0.5f;
+                    int have = piles.Sum(a => a.StackObjectsCount);
+                    bool infinite = ZombiesDebug.InfiniteAmmo?.Value == true;
+                    while (have < cylPiles.Camoras.Length && (gun.Reserve > 0 || infinite))
+                    {
+                        Ammo extra = MakeLooseStack(inventory, gun, false);
+                        if (extra == null)
+                            break;
+                        if (!infinite)
+                            gun.Reserve--;
+                        piles.Add(extra);
+                        have++;
+                    }
+                }
+            }
             // Mid-reload the counter waits (a swapped mag is half in), except a pump's tube: it counts up shell by shell
             // as each goes in (user, 2026-11-10: it only moved once the reload was done)
-            bool shellByShell = tube != null && !(tube is CylinderMagazine) && weapon.ReloadMode == Weapon.EReloadMode.InternalMagazine;
+            // A cylinder (the MSGL launcher, a revolver shotgun) loads round by round too (user, 2026-11-26: "grenade launcher
+            // nade count needs to go up as they are reloaded too like shotguns")
+            bool cylinder = tube is CylinderMagazine;
+            bool shellByShell = tube != null && (cylinder || weapon.ReloadMode == Weapon.EReloadMode.InternalMagazine);
             if (reloading && _shownMag >= 0 && !shellByShell)
                 return;
+            if (!reloading)
+                _cylinderStart = -1;
             _shownGun = weapon.Id;
             if (raygun)
             {
@@ -558,9 +654,30 @@ namespace KennerZombies
                 _shownReserve = (gun.Reserve + (stack?.StackObjectsCount ?? 0) * RaygunCellShots) * (x2 ? 2 : 1);
                 return;
             }
-            _shownMag = (tube?.Count ?? 0) + weapon.ChamberAmmoCount;
-            _shownReserve = gun.Reserve + (stack?.StackObjectsCount ?? 0);
+            // A tube reload under way: the shells it has put in so far (EFT only moves them into the tube at its end)
+            int loading = shellByShell && reloading ? ZombiesShellReload.Loading(player) : 0;
+            _shownMag = (tube?.Count ?? 0) + weapon.ChamberAmmoCount + loading;
+            if (ShownWhileRacking.TryGetValue(weapon.Id, out int racking))
+                _shownMag = racking;
+            if (cylinder && reloading)
+            {
+                // The cylinder's rounds as EFT counts them going in, whether its count moves as they do or only at the end:
+                // what it held when the reload started plus what's gone in, or its own count if that's more
+                int now = (tube?.Count ?? 0) + weapon.ChamberAmmoCount;
+                if (_cylinderStart < 0)
+                    _cylinderStart = now;
+                loading = ZombiesShellReload.LoadingAny(player);
+                _shownMag = Mathf.Max(now, Mathf.Min(tube?.MaxCount ?? 99, _cylinderStart + loading));
+                loading = Mathf.Max(0, _shownMag - now);
+            }
+            _shownReserve = Mathf.Max(0, gun.Reserve + (piles != null ? piles.Sum(a => a.StackObjectsCount) : stack?.StackObjectsCount ?? 0) - loading);
         }
+
+        private static int _cylinderStart = -1;
+
+        // No pile top-up until this long after a reload ends (the other games' copy of it finishes first)
+        private const float TopUpAfterReload = 6f;
+        private static float _topUpAfter;
 
         private const int RaygunCellShots = 10;
         private const string LauncherRound = "5ede474b0c226a66f5402622"; // M381, the M203's round
@@ -666,6 +783,8 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogWarning("Zombies War Machine: its reload's own Start wasn't found: the all-shell dump is off");
             else
                 harmony.Patch(start, prefix: new HarmonyLib.HarmonyMethod(typeof(ZombiesAmmo), nameof(WarMachineReloadStart)));
+            harmony.Patch(HarmonyLib.AccessTools.Method(typeof(Player.FirearmController.ReloadCylinderMagOperation), nameof(Player.FirearmController.ReloadCylinderMagOperation.AddAmmoInHighMasteringReload)),
+                prefix: new HarmonyLib.HarmonyMethod(typeof(ZombiesAmmo), nameof(ShellGoingIn)));
             harmony.Patch(HarmonyLib.AccessTools.PropertyGetter(typeof(Player.FirearmController), nameof(Player.FirearmController.CurrentMasteringLevel)),
                 postfix: new HarmonyLib.HarmonyMethod(typeof(ZombiesAmmo), nameof(WarMachineMastering)));
         }
@@ -702,6 +821,29 @@ namespace KennerZombies
             }
         }
 
+        // That reload counts each shell in but only shows them all at once, if its animation says so, which the War
+        // Machine's shell-by-shell one never does: after the first reload no shell was ever seen in the chambers, so none
+        // came out as a spent case either (user, 2026-12-01: "cant see the nade ammo coming out or in"). Each shell is
+        // put in its chamber as it's counted in, on this gun in anyone's hands
+        private static void ShellGoingIn(Player.FirearmController.ReloadCylinderMagOperation __instance)
+        {
+            try
+            {
+                int i = __instance.AmmoToLoadIntoMag;
+                if (!ZombiesMatch.Active || __instance.Weapon?.TemplateId.ToString() != WarMachineId || __instance._ammoPack == null
+                    || i >= __instance._freeCamorasIndexes.Count || i >= __instance._ammoPack.AmmoCount)
+                    return;
+                int chamber = __instance._freeCamorasIndexes[i];
+                EFT.Firearms gun = __instance.Controller.Firearms;
+                if (chamber < gun._ammoObjectInWeapon.Length && gun._ammoObjectInWeapon[chamber] == null)
+                    gun.SetRoundIntoWeapon(__instance._ammoPack.GetAmmoToReload(i), chamber);
+            }
+            catch (System.Exception e)
+            {
+                ZombiesDebug.Log($"War Machine: a shell couldn't be shown going in ({e.Message})");
+            }
+        }
+
         private static bool CellBackToReserve(Item patron, IPlayer player)
         {
             try
@@ -727,7 +869,9 @@ namespace KennerZombies
             }
         }
 
-        private static Ammo MakeLooseStack(InventoryController inventory, GunAmmo gun)
+        private static Ammo MakeLooseStack(InventoryController inventory, GunAmmo gun) => MakeLooseStack(inventory, gun, true);
+
+        private static Ammo MakeLooseStack(InventoryController inventory, GunAmmo gun, bool isSpare)
         {
             if (!(Singleton<ItemFactory>.Instance?.CreateItem(MongoID.Generate(), gun.AmmoTemplate, null) is Ammo round))
                 return null;
@@ -743,9 +887,17 @@ namespace KennerZombies
                 }
                 return null;
             }
-            gun.Spare = round.Id;
+            if (isSpare)
+                gun.Spare = round.Id;
             return round;
         }
+
+        // Every loose round of this kind lying in the gear's grids (not in a gun)
+        private static List<Ammo> LoosePiles(InventoryController inventory, string template) =>
+            inventory.Inventory.Equipment.GetAllItems().OfType<Ammo>()
+                .Where(a => a.TemplateId.ToString() == template && a.Parent is GridItemAddress && a.StackObjectsCount > 0).ToList();
+
+        private static float _nextPiles;
 
         // Rounds last seen in each mag (a dropped mag can't be read once it's gone from the inventory)
         private static readonly Dictionary<string, int> Counts = new Dictionary<string, int>();
@@ -882,8 +1034,11 @@ namespace KennerZombies
                 if (owner == null || owner.IsYourPlayer)
                     return;
                 Weapon w = owner.InventoryController?.Inventory?.Equipment?.GetAllItems().OfType<Weapon>().FirstOrDefault(x => x.Id.ToString() == gunId);
-                // The chamber as theirs (the Wunderwaffe's bulbs count it), not while their reload plays here
+                // The chamber as theirs (the Wunderwaffe's bulbs count it), not while their reload plays here. Never emptied
+                // while their mag still has rounds: the count was caught between a shot and the next round going in, and the
+                // copy here showed its slide locked back while they kept firing (user, 2026-11-29, co-op)
                 if (w != null && chambered >= 0 && w.Chambers != null && w.Chambers.Length > 0
+                    && !(chambered == 0 && count > 0)
                     && !(owner.HandsController is Player.FirearmController rfc && rfc.IsInReloadOperation()))
                     SetChamber(w, chambered == 1);
                 Magazine mag = w?.GetCurrentMagazine();
@@ -916,13 +1071,49 @@ namespace KennerZombies
             }
         }
 
-        // ---------- The gun's name over the counter for a moment on a swap (user, 2026-11-10) ----------
+        // ---------- The gun's name over the counter, always (user, 2026-12-01; only for a moment on a swap before) ----------
+        // Brightest for a moment on a swap, an inspect or a scroll with nothing to swap to
         private static string _nameShown, _nameFor;
         private static bool _nameForInfused;
         private static readonly GUIContent _nameContent = new GUIContent();
         private static float _nameUntil;
         private static GUIStyle _nameStyle;
         private const float NameSeconds = 2.5f, NameFade = 0.6f;
+
+        /// <summary>
+        /// The held gun's name shown again (user, 2026-11-26: on an inspect, and on a scroll with nothing to swap to).
+        /// </summary>
+        public static void ShowNameAgain()
+        {
+            if (!string.IsNullOrEmpty(_nameShown))
+                _nameUntil = Time.time + NameSeconds;
+        }
+
+        // Inspecting the gun (the game's Inspect key): its name over the counter
+        public static void PatchInspectName(HarmonyLib.Harmony harmony)
+        {
+            harmony.Patch(HarmonyLib.AccessTools.Method(typeof(Player.FirearmController), nameof(Player.FirearmController.ExamineWeapon)),
+                postfix: new HarmonyLib.HarmonyMethod(typeof(ZombiesAmmo), nameof(InspectName)));
+        }
+
+        private static void InspectName(Player.FirearmController __instance)
+        {
+            try
+            {
+                if (ZombiesMatch.Active && __instance != null && ReferenceEquals(Singleton<GameWorld>.Instance?.MainPlayer?.HandsController, __instance))
+                {
+                    ShowNameAgain();
+                    ZombiesDebug.Log($"inspect: you inspect your {__instance.Item?.LocalizedShortName()}");
+                }
+                // A teammate's inspect reaching this game (user, 2026-11-30: one player's inspect was seen, the other's
+                // not): logged to tell whether Fika delivered it, and with which gun
+                else if (ZombiesMatch.Active && __instance != null)
+                    ZombiesDebug.Log($"inspect: a teammate's inspect arrived ({__instance.Item?.LocalizedShortName()}, {__instance.GetType().Name})");
+            }
+            catch
+            {
+            }
+        }
 
         private static void DrawName(float s, float right, float top)
         {
@@ -942,13 +1133,18 @@ namespace KennerZombies
                     _nameUntil = Time.time + NameSeconds;
                 }
             }
-            float left = _nameUntil - Time.time;
-            if (left <= 0f || string.IsNullOrEmpty(_nameShown))
+            else
                 return;
+            if (string.IsNullOrEmpty(_nameShown))
+                return;
+            float left = _nameUntil - Time.time;
             if (_nameStyle == null)
                 _nameStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.LowerRight, fontStyle = FontStyle.Bold };
             _nameStyle.fontSize = Mathf.RoundToInt(24 * s);
-            float a = Mathf.Clamp01(left / NameFade);
+            Font font = ZombiesUi.DisplayImguiFont();
+            if (font != null)
+                _nameStyle.font = font;
+            float a = Mathf.Lerp(0.82f, 1f, Mathf.Clamp01(left / NameFade));
             var r = new Rect(right - 600 * s, top - 34 * s, 600 * s, 32 * s);
             Shadowed(r, _nameContent, _nameStyle, new Color(1f, 1f, 1f, a), s);
         }
@@ -1145,7 +1341,7 @@ namespace KennerZombies
             _nextSweep = Time.time + 2f;
             foreach (var kv in Guns.ToList())
             {
-                if (kv.Value.Spare == null || Find<Weapon>(inventory, kv.Key) != null)
+                if (kv.Value.Spare == null || InMachine.Contains(kv.Key) || Find<Weapon>(inventory, kv.Key) != null)
                     continue;
                 Magazine stale = Find<Magazine>(inventory, kv.Value.Spare);
                 if (stale != null && stale.Parent != null)
@@ -1159,6 +1355,58 @@ namespace KennerZombies
         }
 
         /// <summary>This mag full for this gun (a cylinder camora by camora).</summary>
+        // A full mag's rounds for this gun (the one in it, else its table size)
+        private static int MagSizeOf(Weapon w)
+        {
+            Magazine m = w.GetCurrentMagazine();
+            return Mathf.Max(1, m != null ? Capacity(w, m, false) : 30);
+        }
+
+        /// <summary>
+        /// Speed Cola's Hot Swap: a gun put away loads its mag from its reserve, as a reload would (no animation). False
+        /// when there was nothing to do (full, no reserve, a gun loaded round by round).
+        /// </summary>
+        public static bool ReloadFromReserve(Weapon w)
+        {
+            if (w == null || IsWonderWeapon(w) || IsLoose(w) || !Guns.TryGetValue(w.Id, out GunAmmo gun) || gun.Reserve <= 0)
+                return false;
+            Magazine mag = w.GetCurrentMagazine();
+            if (mag == null)
+                return false;
+            int cap = Capacity(w, mag, true), now = mag.Count, take = Mathf.Min(cap - now, gun.Reserve);
+            if (take <= 0 || !SetRounds(mag, now + take, gun.AmmoTemplate ?? w.Template.defAmmo))
+                return false;
+            gun.Reserve -= take;
+            _shownMag = -1;
+            return true;
+        }
+
+        /// <summary>Deadshot's Lucky Shot: rounds put back in the gun's mag (never past full).</summary>
+        public static void AddToMag(Weapon w, int rounds)
+        {
+            Magazine mag = w?.GetCurrentMagazine();
+            if (mag == null || IsWonderWeapon(w))
+                return;
+            int cap = Capacity(w, mag, true);
+            if (mag.Count < cap)
+                SetRounds(mag, Mathf.Min(cap, mag.Count + rounds), w.Template.defAmmo);
+            _shownMag = -1;
+        }
+
+        /// <summary>
+        /// Some of a gun's full reserve added (Mule Kick's Never Empty: a share every few seconds, up to full; Lucky Pull:
+        /// a whole one on top, past full when <paramref name="pastFull"/>).
+        /// </summary>
+        public static void TrickleReserve(Weapon w, float share, bool pastFull = false)
+        {
+            if (w == null || IsWonderWeapon(w))
+                return;
+            if (!Guns.TryGetValue(w.Id, out GunAmmo gun))
+                Guns[w.Id] = gun = new GunAmmo { Reserve = ReserveFor(w), AmmoTemplate = w.Template.defAmmo };
+            int full = ReserveFor(w), add = Mathf.Max(1, Mathf.RoundToInt(full * share));
+            gun.Reserve = pastFull ? gun.Reserve + add : Mathf.Min(full, gun.Reserve + add);
+        }
+
         public static bool FillMag(Weapon w, Magazine mag) => mag != null && SetRounds(mag, Capacity(w, mag, false), w.Template.defAmmo);
 
         /// <summary>Puts exactly this many rounds of the gun's standard ammo in the mag.</summary>
@@ -1222,14 +1470,35 @@ namespace KennerZombies
             return Mathf.Min(4 * mag, ReserveFor(weapon));
         }
 
+        /// <summary>Rounds a gun's own mod took out of it, back in its reserve (ZombiesApi).</summary>
+        internal static void ReturnRounds(Weapon weapon, int rounds)
+        {
+            if (!ZombiesMatch.Active || weapon == null || rounds <= 0 || !Guns.TryGetValue(weapon.Id, out GunAmmo gun))
+                return;
+            gun.Reserve += rounds;
+            ZombiesDebug.Log($"ammo: {rounds} back in the {weapon.LocalizedName()}'s reserve ({gun.Reserve})");
+        }
+
+        // The Mark II fires 3 at a time: 6 clips of 21 (it was 4, 35 pulls in all with the loaded one; user, 2026-12-01:
+        // "runs out pretty fast"), and as before 6 of 42 Pack-a-Punched. All whole bursts
+        private const int Mk2Reserve = 126, Mk2PapReserve = 252;
+
         private static int ReserveFor(Weapon weapon)
         {
+            if (weapon.TemplateId.ToString() == RaygunMk2Id)
+                return ZombiesPaP.Infused(weapon) ? Mk2PapReserve : Mk2Reserve;
             if (_reserves == null)
                 LoadReserves();
             int r = _reserves.TryGetValue(weapon.TemplateId, out int known) ? known : 4 * Mathf.Max(1, weapon.GetMagazineSlot()?.ContainedItem is Magazine m ? m.MaxCount : 30);
             // A forced mag size has its reserve set for it already, PaP'd too (the table's own pap reserve isn't loaded: x1.5)
             // Pack-a-Punched: a bigger stock behind the bigger mag
-            return ZombiesPaP.Infused(weapon) ? Mathf.RoundToInt(r * PaPMore) : r;
+            if (ZombiesPaP.Infused(weapon))
+                r = Mathf.RoundToInt(r * PaPMore);
+            // The perk trees' extra mags (Mule Kick's Packrat / Spare Mag, Pack-a-Punch's Deep Pockets; never a wonder weapon)
+            int extra = ZombiesPerkTree.ExtraMags(weapon);
+            if (extra > 0)
+                r += extra * MagSizeOf(weapon);
+            return r;
         }
 
         // ---------- Pack-a-Punch's bigger mags ----------
@@ -1306,7 +1575,9 @@ namespace KennerZombies
 
         public static void Draw()
         {
-            if (_shownMag < 0)
+            // Out of the way while the knife swipes (user, 2026-11-27: "knifing should turn off the ammo count ui as you knife
+            // then bring it back")
+            if (_shownMag < 0 || ZombiesSwipe.Hiding)
                 return;
             if (_big == null)
             {
@@ -1332,6 +1603,9 @@ namespace KennerZombies
                 _magText.text = _shownMag.ToString();
                 _reserveSize = _small.CalcSize(_reserveText);
                 _magSize = _big.CalcSize(_magText);
+                // The grenades sit where a 3-digit mag and reserve would end, whatever's in the gun (user, 2026-11-27:
+                // "nades and monkey bombs should stay where they are ... not move stuff all the time")
+                _slotWidth = Mathf.Max(_small.CalcSize(new GUIContent(" / 999")).x, _reserveSize.x) + Mathf.Max(_big.CalcSize(new GUIContent("999")).x, _magSize.x);
             }
             float right = Screen.width - 60 * s, bottom = Screen.height - 50 * s;
             Vector2 rs = _reserveSize, ms = _magSize;
@@ -1339,11 +1613,41 @@ namespace KennerZombies
             ZombiesHud.AmmoPlate(right + 40 * s, bottom + 6 * s, 520 * s, ms.y + 26 * s, s);
             Shadowed(new Rect(right - rs.x, bottom - rs.y, rs.x, rs.y), _reserveText, _small, _shownReserve == 0 ? new Color(1f, 0.3f, 0.3f) : new Color(0.82f, 0.8f, 0.76f), s);
             Shadowed(new Rect(right - rs.x - ms.x, bottom - ms.y + 4 * s, ms.x, ms.y), _magText, _big, _shownMag == 0 ? new Color(1f, 0.3f, 0.3f) : Color.white, s);
-            // Above the counter and the grenade slots
-            DrawName(s, right, bottom - ms.y - 44 * s);
+            // Mule Kick's third gun: a kicking mule just left of the count (user, 2026-11-30)
+            if (ZombiesPerks.HoldingThirdGun && MuleIcon() is Texture2D mule)
+            {
+                float size = 40f * s;
+                GUI.DrawTexture(new Rect(right - rs.x - ms.x - size - 10f * s, bottom - ms.y + 4 * s + (ms.y - size) * 0.5f, size, size), mule, ScaleMode.ScaleToFit);
+            }
+            // The alternate ammo's name and icon just above the counter, the gun's name just above that
+            float aat = ZombiesAltAmmo.DrawHud(s, right, bottom - ms.y - 2 * s);
+            // The gun's name sits above the counter, or above the alternate ammo line when there is one (the alternate
+            // ammo line already fills the 44 px gap, so its height replaces that gap instead of adding to it)
+            DrawName(s, right, bottom - ms.y - (aat > 0f ? aat + 6f * s : 44f * s));
             // The grenades, left of the count
-            ZombiesGrenades.Draw(Singleton<GameWorld>.Instance?.MainPlayer, right - rs.x - ms.x - 18 * s, bottom, s);
+            ZombiesGrenades.Draw(Singleton<GameWorld>.Instance?.MainPlayer, right - _slotWidth - 18 * s, bottom, s);
             LowAmmoPrompt(s);
+        }
+
+        private static Texture2D _mule;
+        private static bool _muleTried;
+
+        // hud\zm_mule_icon.png (made by tools: a white kicking mule), loaded once
+        private static Texture2D MuleIcon()
+        {
+            if (_muleTried)
+                return _mule;
+            _muleTried = true;
+            string file = System.IO.Path.Combine(ZombiesPlugin.Dir, "hud", "zm_mule_icon.png");
+            if (!System.IO.File.Exists(file))
+                return null;
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            if (ImageConversion.LoadImage(t, System.IO.File.ReadAllBytes(file)))
+            {
+                t.filterMode = FilterMode.Bilinear;
+                _mule = t;
+            }
+            return _mule;
         }
 
         // "Press [R] to reload" just under the crosshair once the mag is down to a quarter (user, 2026-11-11): the gun's
@@ -1381,6 +1685,7 @@ namespace KennerZombies
 
         private static readonly GUIContent _reserveText = new GUIContent(), _magText = new GUIContent();
         private static Vector2 _reserveSize, _magSize;
+        private static float _slotWidth;
         private static int _drawnMag = int.MinValue, _drawnReserve = int.MinValue, _drawnHeight = -1;
 
         private static void Shadowed(Rect r, GUIContent text, GUIStyle style, Color colour, float s)

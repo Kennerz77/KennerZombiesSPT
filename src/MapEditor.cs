@@ -40,6 +40,7 @@ namespace KennerZombies
             public float[] Stretch;    // a Unity marker's uneven scale on top of Scale (x, y, z; a stretched 115 rock), or none
             public bool Locked;        // the editor won't move, turn, size or delete it until unlocked
             public bool OpensWithPower; // doors and debris: not bought, they clear when the power comes on (Verrückt's split map)
+            public bool OpensForExfil;  // doors: an exfil room's (jail) door, open in the exfil rounds only, shut again after (Buyable)
             public bool NoBoard;        // wall buys: the chalk straight on the wall, not on a wooden board
             public int Zone;            // zombie spawns and barricades: the zone they belong to (spawns only once it's open); 0 = worked out from where it stands
         }

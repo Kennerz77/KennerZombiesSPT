@@ -207,16 +207,23 @@ namespace KennerZombies
             if (!ZombiesMatch.Active || Time.unscaledTime < _nextHide)
                 return;
             _nextHide = Time.unscaledTime + 0.5f;
-            foreach (ActionPanel p in UnityEngine.Object.FindObjectsOfType<ActionPanel>())
+            // Found once and kept: the search of the whole scene ran every 0.5 s and took ~30 ms on Stronghold (less on a
+            // small map): THE two-a-second stutter of every zombies match (found 2026-11-29 with ZombiesFrameTrace: nearly
+            // all of each slow frame was this OnGUI). Searched again, at most every 10 s, only while none is held
+            _hidden.RemoveWhere(g => g == null);
+            if (_hidden.Count == 0 && Time.unscaledTime >= _nextActionSearch)
             {
-                if (p == null)
-                    continue;
-                CanvasGroup g = p.GetComponent<CanvasGroup>() ?? p.gameObject.AddComponent<CanvasGroup>();
-                g.alpha = 0f;
-                _hidden.Add(g);
+                _nextActionSearch = Time.unscaledTime + 10f;
+                foreach (ActionPanel p in UnityEngine.Object.FindObjectsOfType<ActionPanel>())
+                    if (p != null)
+                        _hidden.Add(p.GetComponent<CanvasGroup>() ?? p.gameObject.AddComponent<CanvasGroup>());
             }
+            foreach (CanvasGroup g in _hidden)
+                if (g.alpha != 0f)
+                    g.alpha = 0f;
         }
 
+        private static float _nextActionSearch;
         private static readonly HashSet<CanvasGroup> _hidden = new HashSet<CanvasGroup>();
 
         /// <summary>The match is over: EFT's list shown again for normal raids.</summary>
@@ -226,6 +233,7 @@ namespace KennerZombies
                 if (g != null)
                     g.alpha = 1f;
             _hidden.Clear();
+            _nextActionSearch = 0f;
         }
 
         // ---------- Banners and bars (the exfil) ----------

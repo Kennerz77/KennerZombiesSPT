@@ -94,7 +94,18 @@ namespace KennerZombies
 
         /// <summary>EFT's own explosion damage from a shell gun on a zombie: none (our the original blast is the shell's damage).</summary>
         public static bool DropEft(DamageInfo hit) => !_applying && ZombiesMatch.Active
-            && (hit.DamageType == EDamageType.Explosion || hit.DamageType == EDamageType.GrenadeFragment) && IsShellGun(hit.Weapon);
+            && ((hit.DamageType == EDamageType.Explosion || hit.DamageType == EDamageType.GrenadeFragment) && IsShellGun(hit.Weapon)
+                // Sally's shell striking a zombie itself: no hit of its own, only its small blast (user, 2026-11-27: "sally is
+                // noob tubing zombies too it should be exploding a small explosion on impact with radius")
+                || hit.DamageType == EDamageType.Bullet && hit.Weapon != null && hit.Weapon.TemplateId.ToString() == M1911 && ZombiesPaP.IsSally(hit.Weapon));
+
+        /// <summary>Sally's blast at a point (a point-blank shell that never went off: ZombiesSally), as yours.</summary>
+        public static void SallyBlast(Vector3 at, Item weapon)
+        {
+            string me = Singleton<GameWorld>.Instance?.MainPlayer?.ProfileId;
+            if (me != null)
+                Blast(null, at, me, weapon);
+        }
 
         private static void Blast(IExplosiveItem grenadeItem, Vector3 grenadePosition, string playerProfileIDWhoThrew, Item originalWeaponItem)
         {
@@ -135,6 +146,7 @@ namespace KennerZombies
                     if (pap)
                     {
                         near = _wmPapNear?.Value ?? 900f;
+                        radius = ZombiesThrowTuning.Get(ZombiesThrowTuning.WmPapReach, 5f);
                         what = "War Machine (PaP)";
                     }
                     else
@@ -149,7 +161,7 @@ namespace KennerZombies
                 else if (id == M1911)
                 {
                     near = _sallyNear?.Value ?? 900f;
-                    radius = 7f * 0.6f;
+                    radius = ZombiesThrowTuning.Get(ZombiesThrowTuning.SallyReach, 3f);
                     what = "Sally";
                 }
                 else

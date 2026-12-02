@@ -46,7 +46,14 @@ namespace KennerZombies
             WatchHands = config.Bind(section, "Log hands, gun and reloads", true, new ConfigDescription(
                 "Writes what's in your hands as it changes, your gun's mag and chamber, and every reload (and why one was refused).",
                 null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 98 }));
-            WatchZombies = config.Bind(section, "Log the zombies", true, new ConfigDescription(
+            // Off in release builds (a hidden entry goes back to its default there): a line every few seconds in every
+            // player's LogOutput.log broke the quiet-logs rule (found in the 2026-11-30 co-op test)
+#if RELEASE
+            const bool watchZombiesDefault = false;
+#else
+            const bool watchZombiesDefault = true;
+#endif
+            WatchZombies = config.Bind(section, "Log the zombies", watchZombiesDefault, new ConfigDescription(
                 "Writes a line on the zombies every few seconds: alive, rising, at barricades, slapping, left to spawn.",
                 null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 97 }));
             ZombiesEvery = config.Bind(section, "Zombies line every (s)", 10f, new ConfigDescription(
@@ -358,7 +365,7 @@ namespace KennerZombies
                 {
                     Vector3 p = me.Transform.position;
                     int zone = ZombiesZones.ZoneAt(p);
-                    Line($"me: {p} zone {zone} ({(ZombiesZones.IsOpen(zone) ? "open" : "shut")}), state {ZombiesDowned.Mine}, slaps {ZombiesSlaps.MaxHits} to go down, alive {me.HealthController.IsAlive}");
+                    Line($"me: {p} zone {zone} ({(ZombiesZones.IsOpen(zone) ? "open" : "shut")}), state {ZombiesDowned.Mine}, health {ZombiesSlaps.Health:0}/{ZombiesSlaps.MaxHealth:0}, {ZombiesSlaps.HitsToDown} hits to go down at {ZombiesSlaps.ZombieHit:0} a hit, alive {me.HealthController.IsAlive}");
                     Line($"hands: {HandsText(me)}");
                     foreach (EquipmentSlot slot in new[] { EquipmentSlot.FirstPrimaryWeapon, EquipmentSlot.SecondPrimaryWeapon, EquipmentSlot.Holster })
                         Line($"{slot}: {(me.InventoryController.Inventory.Equipment.GetSlot(slot).ContainedItem is Weapon w ? GunText(w) : "empty")}");

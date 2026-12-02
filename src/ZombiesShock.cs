@@ -15,6 +15,36 @@ namespace KennerZombies
 
         public static bool Shocked(BotOwner z) => z != null && Until.TryGetValue(z, out float t) && Time.time < t;
 
+        // Dazed by a flashbang (Lights Out): held the same way (no walking, climbing, swings) but hits still pay
+        private static readonly Dictionary<BotOwner, float> DazedUntil = new Dictionary<BotOwner, float>();
+
+        public static bool Dazed(BotOwner z) => z != null && DazedUntil.TryGetValue(z, out float t) && Time.time < t;
+
+        /// <summary>Held where it stands: shocked or dazed (the scripted walks, climbs and swings all wait).</summary>
+        public static bool Stopped(BotOwner z) => Shocked(z) || Dazed(z);
+
+        /// <summary>
+        /// A flashbang's daze (user, 2026-11-27: "barely freeze the zombies in place"): a plain hold was cut short by the
+        /// scripted walks' own re-holds, as the shock's was; this one every move waits out, like the shock.
+        /// </summary>
+        public static void Daze(BotOwner z, float seconds)
+        {
+            if (z == null)
+                return;
+            float until = Time.time + seconds;
+            DazedUntil[z] = DazedUntil.TryGetValue(z, out float was) ? Mathf.Max(was, until) : until;
+            ZombiesRounds.HoldFor(z, seconds);
+            ZombiesRounds.BusyFor(z, seconds);
+        }
+
+        /// <summary>
+        /// Until when the zombie must stay held for its shock (0 when it isn't shocked). Other holds never end before
+        /// this: the scripted walks re-held every 0.25 s for half a second, cutting the shock's hold short, and the
+        /// zombie walked on while the lightning held it (user, 2026-11-17).
+        /// </summary>
+        public static float HeldTill(BotOwner z) => z == null ? 0f
+            : Mathf.Max(Until.TryGetValue(z, out float t) && Time.time < t ? t + 0.5f : 0f, DazedUntil.TryGetValue(z, out float d) && Time.time < d ? d : 0f);
+
         // The original's tesla deaths (retargeted by tools/retarget_traversal.py into zombie_traverse.json): stood up,
         // jerking, then down; a crawler's own
         private static readonly string[] Standing = { "tesla_death_a", "tesla_death_b", "tesla_death_d" };
@@ -27,7 +57,7 @@ namespace KennerZombies
         /// </summary>
         public static float Shock(Player zombie, float seconds)
         {
-            if (zombie == null || zombie.HealthController == null || !zombie.HealthController.IsAlive)
+            if (zombie == null || zombie.HealthController == null || !zombie.HealthController.IsAlive || ZombiesAltAmmo.Immune(zombie))
                 return 0f;
             float hold = Mathf.Max(0.1f, seconds);
             string[] names = ZombiesCrawlers.Is(zombie) ? Crawling : Standing;
@@ -79,7 +109,11 @@ namespace KennerZombies
             return latest;
         }
 
-        public static void Clear() => Until.Clear();
+        public static void Clear()
+        {
+            Until.Clear();
+            DazedUntil.Clear();
+        }
     }
 
     /// <summary>

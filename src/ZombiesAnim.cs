@@ -36,6 +36,11 @@ namespace KennerZombies
             public bool Vault;
             public float[] Lift;
             public float LiftMax;
+            // Its furthest reach: when a palm is furthest forward and where (x right, y up, z forward from the first
+            // frame, root motion included; -1 = not in the file). Lines a board tear's hands up on its board and times
+            // a window attack's hit
+            public float ReachTime = -1f;
+            public Vector3 Reach;
         }
 
         public static string[] Bones;
@@ -171,6 +176,11 @@ namespace KennerZombies
                         clip.Root[f] = new Vector4((float)r[0], (float)r[1], (float)r[2], (float)r[3]);
                     }
                     clip.Clear = (float?)c["clear"] ?? 0f;
+                    if (c["reach"] is JArray reach && reach.Count == 4)
+                    {
+                        clip.ReachTime = (float)reach[0];
+                        clip.Reach = new Vector3((float)reach[1], (float)reach[2], (float)reach[3]);
+                    }
                     int last = clip.Root.Length - 1;
                     clip.Vault = last > 0 && Mathf.Abs(clip.Root[last].y) < 0.1f;
                     clip.Lift = new float[clip.Hips.Length];
@@ -206,7 +216,7 @@ namespace KennerZombies
         /// Plays a traversal clip on this zombie (every game: the host moves the body along its root, ZombiesTraverse;
         /// the others get the move from the network): the whole body, blended in and out. The clip, or null.
         /// </summary>
-        public static Clip PlayTraverse(Player zombie, string name, float sill = 0f, float speed = 1f)
+        public static Clip PlayTraverse(Player zombie, string name, float sill = 0f, float speed = 1f, bool blendIn = true, bool blendOut = true)
         {
             Clip c = Get(name);
             if (zombie == null || c == null || c.Root == null)
@@ -220,7 +230,7 @@ namespace KennerZombies
             // Over a real sill (a window): its lift lowered (or raised) so the legs clear it by as much as the original's
             float dip = c.Vault && sill > 0.2f && c.Clear > 0.2f
                 ? Mathf.Clamp(c.Clear - (sill + (ZombiesTraverse.Clearance?.Value ?? 0.12f)), -0.4f, 1f) : 0f;
-            return player.Traverse(c, dip, speed) ? c : null;
+            return player.Traverse(c, dip, speed, blendIn, blendOut) ? c : null;
         }
 
         private static void LoadNow()
@@ -412,8 +422,12 @@ namespace KennerZombies
         private float _travTime, _travDip, _travSpeed = 1f;
         // Blended in and out longer than a cut (user, 2026-11-15: "smoothed out even more")
         private const float TravIn = 0.25f, TravOut = 0.4f;
+        // Clips played back to back (a board tear's grab, hold and pull): no blend between them, only into the first and
+        // out of the last
+        private bool _travBlendIn = true, _travBlendOut = true;
+        private float _travHeld;
 
-        public bool Traverse(ZombiesAnim.Clip c, float dip = 0f, float speed = 1f)
+        public bool Traverse(ZombiesAnim.Clip c, float dip = 0f, float speed = 1f, bool blendIn = true, bool blendOut = true)
         {
             if (c == null || _bones == null)
                 return false;
@@ -421,6 +435,9 @@ namespace KennerZombies
             _travTime = 0f;
             _travDip = dip;
             _travSpeed = Mathf.Clamp(speed, 0.3f, 2f);
+            _travBlendIn = blendIn;
+            _travBlendOut = blendOut;
+            _travHeld = 0f;
             enabled = true;
             return true;
         }
@@ -435,10 +452,17 @@ namespace KennerZombies
             float len = _trav.Length;
             if (_travTime >= len)
             {
-                _trav = null;
-                return;
+                // The next clip of a chain takes over from here: held on the last frame until it comes (a frame at most;
+                // let go after a second if it never does, e.g. a lost message on a teammate's game)
+                if (!_travBlendOut && (_travHeld += dt) < 1f)
+                    _travTime = len;
+                else
+                {
+                    _trav = null;
+                    return;
+                }
             }
-            float w = Mathf.Min(Mathf.Clamp01(_travTime / TravIn), Mathf.Clamp01((len - _travTime) / TravOut));
+            float w = Mathf.Min(_travBlendIn ? Mathf.Clamp01(_travTime / TravIn) : 1f, _travBlendOut ? Mathf.Clamp01((len - _travTime) / TravOut) : 1f);
             w = Mathf.SmoothStep(0f, 1f, w);
             for (int b = 0; b < _bones.Length; b++)
             {
@@ -517,7 +541,9 @@ namespace KennerZombies
             float now = moved.magnitude / dt;
             if (now > 15f)
                 now = _speed; // a teleport (rise, vault): not a speed
-            _speed = Mathf.Lerp(_speed, now, 1f - Mathf.Exp(-dt / 0.15f));
+            // A crawler is moved in little pushes: smoothed much more, or each push showed as a burst of flailing
+            // (user, 2026-11-26: "frantic animations for how much they move")
+            _speed = Mathf.Lerp(_speed, now, 1f - Mathf.Exp(-dt / (Crawling ? 0.6f : 0.15f)));
             // The game's own vault plays on its own (its animation, not ours painted over it): faded out for it, back after
             bool vaulting = false;
             try
@@ -540,13 +566,26 @@ namespace KennerZombies
             ZombiesAnim.Clip idle = ZombiesAnim.Get(idleName), walk = ZombiesAnim.Get(walkName), run = ZombiesAnim.Get(runName);
             if (idle == null || walk == null || run == null)
                 return;
-            float moving = Mathf.InverseLerp(0.12f, 0.45f, _speed);
-            float running = Mathf.InverseLerp(walkSpeed * 1.1f, Mathf.Max(walkSpeed * 1.2f, runSpeed * 0.8f), _speed);
+            // Webbed (Widow's Wine) it walks on, very slowly: its clip slows with it, or its feet slid
+            bool webbed = !Crawling && ZombiesWidow.Cocooned(_p);
+            float moving = webbed ? Mathf.InverseLerp(0.05f, 0.18f, _speed) : Mathf.InverseLerp(0.12f, 0.45f, _speed);
+            float running = Crawling ? Mathf.InverseLerp(1.4f, 1.7f, _speed)
+                : Mathf.InverseLerp(walkSpeed * 1.1f, Mathf.Max(walkSpeed * 1.2f, runSpeed * 0.8f), _speed);
             _idlePhase = Mathf.Repeat(_idlePhase + dt / idle.Length, 1f);
             // A crawler's cycle may slow right down with it: the 0.6 floor had its arms going faster than it moved
             // (user, 2026-11-16: crawl animation too fast for the movement)
-            float walkRate = Mathf.Clamp(_speed / Mathf.Max(0.05f, walkSpeed), Crawling ? 0.15f : 0.6f, 2.2f);
+            // ...and never faster than the crawl's own pace: a dragging zombie doesn't scrabble
+            float walkRate = Mathf.Clamp(_speed / Mathf.Max(0.05f, walkSpeed), Crawling || webbed ? 0.15f : 0.6f, Crawling ? 1f : 2.2f);
             float runRate = Mathf.Clamp(_speed / Mathf.Max(0.05f, runSpeed), 0.6f, 2.2f);
+            // Dev: a crawler's real pace and what plays (user, 2026-11-27: "crawlers are still erratic move too fast
+            // animation and sound wise"); every 2 s each
+            if (Crawling && Time.time >= _nextCrawlLog)
+            {
+                _nextCrawlLog = Time.time + 2f;
+                ZombiesDebug.Log($"[crawler] {_p.ProfileId}: ground {now:0.00} m/s (smoothed {_speed:0.00}), crawl rate x{walkRate:0.00}, " +
+                                          $"fast crawl {running:0.00}, moving {moving:0.00}, clip {walk.Length:0.00} s, " +
+                                          $"move speed {_p.MovementContext?.CharacterMovementSpeed ?? -1f:0.00} / max {_p.MovementContext?.MaxSpeed ?? -1f:0.00}");
+            }
             float walkBefore = _walkPhase, runBefore = _runPhase;
             _walkPhase = Mathf.Repeat(_walkPhase + dt * walkRate / walk.Length, 1f);
             _runPhase = Mathf.Repeat(_runPhase + dt * runRate / run.Length, 1f);
@@ -601,6 +640,64 @@ namespace KennerZombies
                 hp = Vector3.Lerp(hp, SampleHips(_once, _onceTime), onceW);
             if (_pelvis != null && legs)
                 _pelvis.localPosition = _weight >= 1f ? hp : Vector3.Lerp(_pelvis.localPosition, hp, _weight);
+            if (Crawling)
+            {
+                CrawlTurn(dt);
+                // The hit boxes ride these bones: the physics copy is brought up to the lying pose once a frame, so shots
+                // are tested against the body on the floor and not the standing one the animator left (user, 2026-11-27:
+                // "crawlers hitboxes are still pretty bad")
+                // (at the frame's end, every crawler posed by then)
+                _needSync = true;
+                if (!_syncLoop && ZombiesPlugin.Instance != null)
+                {
+                    _syncLoop = true;
+                    ZombiesPlugin.Instance.StartCoroutine(SyncLoop());
+                }
+            }
+        }
+
+        private static bool _needSync, _syncLoop;
+
+        private static System.Collections.IEnumerator SyncLoop()
+        {
+            var end = new WaitForEndOfFrame();
+            while (true)
+            {
+                yield return end;
+                if (!_needSync)
+                    continue;
+                _needSync = false;
+                try
+                {
+                    Physics.SyncTransforms();
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        // A crawler's turns, slowed (user, 2026-11-27: "crawlers still go crazy on the floor"): the bot snaps its facing
+        // round corners, and a body lying along the floor whipped round with it. The body is drawn turning at most
+        // CrawlTurnRate a second towards where the bot faces, turned about the zombie's own spot
+        private const float CrawlTurnRate = 120f;
+        private float _nextCrawlLog;
+        private float _crawlYaw = float.NaN;
+
+        private void CrawlTurn(float dt)
+        {
+            if (_pelvis == null)
+                return;
+            float yaw = _p.Transform.rotation.eulerAngles.y;
+            if (float.IsNaN(_crawlYaw))
+                _crawlYaw = yaw;
+            _crawlYaw = Mathf.MoveTowardsAngle(_crawlYaw, yaw, CrawlTurnRate * dt);
+            float off = Mathf.DeltaAngle(yaw, _crawlYaw);
+            if (Mathf.Abs(off) < 0.5f)
+                return;
+            Quaternion turn = Quaternion.AngleAxis(off, Vector3.up);
+            Vector3 pivot = _p.Transform.position;
+            _pelvis.SetPositionAndRotation(pivot + turn * (_pelvis.position - pivot), turn * _pelvis.rotation);
         }
 
         /// <summary>The pack moves this zombie's hips and legs (F12, or it crawls: the crawl set is the pack's own).</summary>
@@ -611,6 +708,7 @@ namespace KennerZombies
         private static readonly float[] WalkPlants = { 0.39f, 0.93f }, RunPlants = { 0f, 0.5f };
         private static readonly float[] CrawlPlants = { 0.28f, 0.81f }, FastCrawlPlants = { 0.57f, 0.71f };
         private const float StepHear = 25f;
+        private float _lastDrag;
 
         /// <summary>This zombie is making its own steps (the game's are shut for it, ZombiesZombieVox).</summary>
         public bool OwnSteps => enabled && _weight > 0.5f && Legs;
@@ -628,8 +726,13 @@ namespace KennerZombies
             foreach (float at in plants)
                 if (Crossed(before, now, at))
                 {
+                    // A crawler's drag: quieter, and never in a rapid run (at most every 0.6 s)
+                    if (Crawling && Time.time - _lastDrag < 0.6f)
+                        continue;
+                    if (Crawling)
+                        _lastDrag = Time.time;
                     string sound = Crawling ? "zm_zstep_crawl_#" : fast ? "zm_zstep_run_#" : "zm_zstep_walk_#";
-                    ZombiesSounds.At(sound, _p.Transform.position + Vector3.up * 0.1f, fast ? 0.8f : 0.6f, StepHear);
+                    ZombiesSounds.At(sound, _p.Transform.position + Vector3.up * 0.1f, Crawling ? 0.4f : fast ? 0.8f : 0.6f, StepHear);
                 }
         }
 
@@ -642,7 +745,7 @@ namespace KennerZombies
         }
 
         // A bone's rotation on this body: its own, with any missing parents' folded in before it
-        private static Quaternion SampleChain(ZombiesAnim.Clip c, float time, int[] chain)
+        internal static Quaternion SampleChain(ZombiesAnim.Clip c, float time, int[] chain)
         {
             Quaternion q = Sample(c, time, chain[0]);
             for (int k = 1; k < chain.Length; k++)
@@ -665,7 +768,7 @@ namespace KennerZombies
             return Quaternion.Slerp(qa, qb, k);
         }
 
-        private static Vector3 SampleHips(ZombiesAnim.Clip c, float time)
+        internal static Vector3 SampleHips(ZombiesAnim.Clip c, float time)
         {
             float f = Mathf.Clamp(time * ZombiesAnim.Fps, 0f, c.Frames - 1);
             int a = Mathf.FloorToInt(f);

@@ -38,7 +38,7 @@ namespace KennerZombies
             {
                 ZombiesPlugin.Log.LogInfo($"Zombies: hurt by your own Ray Gun bolt at {d:0.0} m (half a slap, no PHD Flopper)");
                 if (ZombiesDebug.NoSlaps?.Value != true)
-                    ZombiesSlaps.Hit(me, false, 0.5f);
+                    ZombiesSlaps.Hit(me, false, ZombiesSlaps.HpPerSlap * 0.5f);
                 return;
             }
             int hits = d <= SelfClose ? 2 : 1;
@@ -47,7 +47,7 @@ namespace KennerZombies
             if (ZombiesDebug.NoSlaps?.Value == true)
                 return;
             for (int i = 0; i < hits; i++)
-                ZombiesSlaps.Hit(me, i > 0);
+                ZombiesSlaps.Hit(me, i > 0, ZombiesSlaps.HpPerSlap);
         }
 
         // ---------- The dive ----------
@@ -66,27 +66,50 @@ namespace KennerZombies
                 _sprintedAt = Time.time;
             bool dived = prone && !_wasProne && Time.time - _sprintedAt <= DiveSprintGrace;
             _wasProne = prone;
-            if (!dived || !Has || ZombiesDowned.Mine != ZombiesDowned.State.Up || Time.time - _lastDive < DiveEvery)
+            // Only with the tree's Nuclear Flop now (user, 2026-11-27: the base perks as the original's, the upgrades on
+            // top): a big blast, 10 s between
+            if (!dived || !Has || !ZombiesPerkTree.On("phd", "phd_capa") || ZombiesDowned.Mine != ZombiesDowned.State.Up || Time.time - _lastDive < 10f)
                 return;
             _lastDive = Time.time;
-            Blast(me, me.Transform.position + Vector3.up * 0.4f, me.HandsController?.Item, "dive");
+            Blast(me, me.Transform.position + Vector3.up * 0.4f, me.HandsController?.Item, "Nuclear Flop", 2f, 6f);
+        }
+
+        // ---------- Hardened (the tree's second upgrade; user, 2026-11-27: "every third slap from a zombie causes a weak
+        // explosion around you") ----------
+
+        private static int _slapsTaken;
+
+        /// <summary>A zombie's slap landed on you: with PHD and Hardened, every third sets off a weak blast round you.</summary>
+        public static void Slapped(Player me)
+        {
+            if (!Has || me == null || !ZombiesLab.Active("phd_t2"))
+                return;
+            if (++_slapsTaken % 3 != 0)
+                return;
+            Blast(me, me.Transform.position + Vector3.up * 0.6f, me.HandsController?.Item, "Hardened", 0.5f, 2.5f, "smallgrenade_expl");
         }
 
         /// <summary>Your knife hit a zombie: with PHD, an explosion round it now and then.</summary>
         public static void KnifeHit(Player me, Vector3 at, EFT.InventoryLogic.Item knife)
         {
-            if (!Has || me == null || Time.time - _lastKnife < KnifeBlastEvery)
+            // Not the original's: gone with the perks' rework (user, 2026-11-27); kept for a later upgrade
+            if (true || !Has || me == null || Time.time - _lastKnife < KnifeBlastEvery)
                 return;
             _lastKnife = Time.time;
             Blast(me, at, knife, "knife");
         }
 
+        /// <summary>A blast of your own round a spot (the perk trees': Shock Absorber, Executioner, Chain Reaction).</summary>
+        public static void Burst(Player me, Vector3 at, string what, float strength, float radius) =>
+            Blast(me, at, me?.HandsController?.Item, what, strength, radius, strength < 0.8f ? "smallgrenade_expl" : "Grenade_new");
+
         // The PHD blast: the grenade's look and the original's grenade damage on every zombie within reach, none on players
-        private static void Blast(Player me, Vector3 at, EFT.InventoryLogic.Item knife, string what)
+        private static void Blast(Player me, Vector3 at, EFT.InventoryLogic.Item knife, string what, float strength = 1f,
+            float radius = KnifeBlastRadius, string look = "Grenade_new")
         {
             try
             {
-                Singleton<Systems.Effects.Effects>.Instance?.EmitGrenade("Grenade_new", at, Vector3.up, 0);
+                Singleton<Systems.Effects.Effects>.Instance?.EmitGrenade(look, at, Vector3.up, 0);
             }
             catch
             {
@@ -94,6 +117,8 @@ namespace KennerZombies
             // Its boom (user, 2026-11-11: the blast was silent; the effect above has no sound of its own): the game's
             // grenade body and low thump mixed (data/sounds/zm_phd_blast.wav)
             ZombiesSounds.At("zm_phd_blast", at, 1f, 45f);
+            // Splash Zone: every blast of yours reaches further
+            radius *= ZombiesPerkTree.BlastReach;
             GameWorld world = Singleton<GameWorld>.Instance;
             IObserverToPlayerBridge bridge = world?.GetAlivePlayerBridgeByProfileID(me.ProfileId);
             int hit = 0;
@@ -103,9 +128,9 @@ namespace KennerZombies
                     continue;
                 Vector3 chest = zombie.Transform.position + Vector3.up * 1.1f;
                 float d = Vector3.Distance(at, chest);
-                if (d > KnifeBlastRadius)
+                if (d > radius)
                     continue;
-                float bo = Mathf.Lerp(ZombiesHealth.PhdNear, ZombiesHealth.PhdFar, Mathf.InverseLerp(0.5f, KnifeBlastRadius, d));
+                float bo = Mathf.Lerp(ZombiesHealth.PhdNear, ZombiesHealth.PhdFar, Mathf.InverseLerp(0.5f, radius, d)) * strength;
                 var info = new DamageInfo
                 {
                     DamageType = EDamageType.Explosion,

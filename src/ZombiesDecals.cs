@@ -78,6 +78,21 @@ namespace KennerZombies
             }
         }
 
+        /// <summary>
+        /// A decal switched off with no material (or a destroyed one) never reaches the renderer's unregister: that reads
+        /// the material's texture with no null check and threw a NullReferenceException for every one of the map's decals,
+        /// ~13,000 lines at match load (AddComponent runs Awake before the material is set: Awake switches it off) and at
+        /// leaving (the map's materials go before its decals). A decal in that state was never registered (registering
+        /// needs the same texture), so skipping the unregister changes nothing else. EFT's own decals always have one.
+        /// </summary>
+        public static void Patch(HarmonyLib.Harmony harmony)
+        {
+            harmony.Patch(HarmonyLib.AccessTools.Method(typeof(StaticDeferredDecal), nameof(StaticDeferredDecal.OnDisable)),
+                prefix: new HarmonyLib.HarmonyMethod(typeof(ZombiesDecals), nameof(NoMaterialPrefix)));
+        }
+
+        private static bool NoMaterialPrefix(StaticDeferredDecal __instance) => __instance._material != null;
+
         public static void Clear()
         {
             if (_renderer != null)

@@ -2,15 +2,15 @@
 
 Round-based zombies for SPT. Survive wave after wave on a zombies map, earn points for every hit and kill, open doors, rebuild barricades, buy guns off the walls, spin the mystery box, drink perks, Pack-a-Punch your guns and find the way out. Solo, or with up to four friends over Fika.
 
-Version **0.2.0 (alpha)**, for **SPT 4.1.6**. Made by **Kenner**.
+Version **0.3.0 (alpha)**, for **SPT 4.1.6**. Made by **Kenner**.
 
 ## Requirements
 
 | Mod | Version | Why |
 |---|---|---|
 | SPT | 4.1.x (made on 4.1.6) | |
-| [Pack-a-Punch Hideout Module](https://github.com/Kennerz77/papHideoutModule) | 2.2.0 or newer | The Pack-a-Punch machine |
-| [Dr K's Perk Beverages](https://github.com/Kennerz77/KennerPerkBeveragesSPT) | 0.1.0 or newer | The perk machines |
+| [Pack-a-Punch Hideout Module](https://github.com/Kennerz77/papHideoutModule) | 2.3.0 or newer | The Pack-a-Punch machine |
+| [Dr K's Perk Beverages](https://github.com/Kennerz77/KennerPerkBeveragesSPT) | 0.2.0 or newer | The perk machines |
 | [Ray Gun](https://github.com/Kennerz77/RayGunSPT) | 1.2.0 or newer | The Ray Gun in the box |
 | [Hideout Uncensored](https://sp-mod.com/mod/3167/hideout-uncensored) by **trappuss** | 1.3.0 or newer | Needed by Pack-a-Punch and the guns |
 | A zombies map, e.g. [Dr K's SPZombies Stronghold Map](https://github.com/Kennerz77/KennerZombies-StrongholdMap) | 0.1.0 or newer | Somewhere to play |
@@ -20,10 +20,10 @@ Optional:
 | Mod | What it adds |
 |---|---|
 | [Project Fika](https://sp-mod.com/mod/2326/project-fika) and [Project Fika - Server](https://sp-mod.com/mod/2357/project-fika-server) | Co-op: lobbies, invites and matches for up to four players, and matches hosted on a Fika headless |
-| [Thundergun](https://github.com/Kennerz77/ThunderGunSPT) 1.2.0 or newer | A wonder weapon the host can pick for the box |
-| [Ray Gun Mark II](https://github.com/Kennerz77/RayGunMk2SPT) 1.0.0 or newer | A wonder weapon the host can pick for the box |
-| [Wunderwaffe DG-2](https://github.com/Kennerz77/WunderwaffeSPT) 1.0.0 or newer | A wonder weapon the host can pick for the box |
-| [MP40](https://github.com/Kennerz77/MP40-SPT) 1.0.0 or newer | A box gun, and a wall buy on maps that place one |
+| [Thundergun](https://github.com/Kennerz77/ThunderGunSPT) 1.2.1 or newer | A wonder weapon the host can pick for the box |
+| [Ray Gun Mark II](https://github.com/Kennerz77/RayGunMk2SPT) 1.0.1 or newer | A wonder weapon the host can pick for the box |
+| [Wunderwaffe DG-2](https://github.com/Kennerz77/WunderwaffeSPT) 1.0.1 or newer | A wonder weapon the host can pick for the box |
+| [MP40](https://github.com/Kennerz77/MP40-SPT) 1.0.1 or newer | A box gun, and a wall buy on maps that place one |
 
 ## Installing
 
@@ -70,13 +70,13 @@ The same as Zombies settings in the game: the sound and music volumes, the zombi
 
 ## Uninstalling
 
-**Your Dr K points and statistics are saved inside the mod's folders.** Deleting the mod, or deleting its folders to do a clean update, deletes them. Updating by extracting the new zip over the old one keeps them. To keep them, back up these files first and put them back afterwards:
+**Your zombies progress (Dr K points, level and prestige, Dr. K's Lab, weapon mastery, challenges and statistics) is saved inside the mod's folders.** Deleting the mod, or deleting its folders to do a clean update, deletes them. Updating by extracting the new zip over the old one keeps them. To keep them, back up these files first and put them back afterwards:
 
-- `SPT_Runtime\user\mods\Kennerz_ZM_Core\kennerz_points.json` (your Dr K points)
+- `SPT_Runtime\user\mods\Kennerz_ZM_Core\kennerz_points.json` (your Dr K points, level, prestige, Lab, weapon mastery and challenges)
 - `SPT_Runtime\user\mods\Kennerz_ZM_Core\zombies_stats.json` (the statistics friends see)
 - `BepInEx\plugins\Kennerz_ZM_Core\stats\` (your match history and statistics)
 
-To remove the mod, delete `BepInEx\plugins\Kennerz_ZM_Core\` and `SPT_Runtime\user\mods\Kennerz_ZM_Core\`. Nothing from a zombies match is ever added to your normal character: zombies items stay in zombies matches.
+To remove the mod, delete `BepInEx\plugins\Kennerz_ZM_Core\` and `SPT_Runtime\user\mods\Kennerz_ZM_Core\`. Nothing from a zombies match is ever added to your normal character: zombies items stay in zombies matches. What you buy in Dr. K's Lab shop (roubles, items, PMC XP, perk bottles) is mailed to your normal character and is yours to keep.
 
 ## Credits
 
@@ -87,6 +87,7 @@ To remove the mod, delete `BepInEx\plugins\Kennerz_ZM_Core\` and `SPT_Runtime\us
 
 ## Changelog
 
+- **0.3.0 (alpha):** Dr. K's Lab: spend Dr K points on upgrade trees for every perk, Pack-a-Punch and your grenades, and in a shop whose rewards are mailed to your normal character (add things to its basket and buy them all at once). Exiting zombies mode in a party warns you, then leaves the party. Player levels and five prestiges, each with its own icon, name colour, camo and points bonus; prestige V levels on to 1000 (MAX, your name in a moving rainbow), and every 5,000 XP past MAX pays Dr K points. Weapon mastery and challenges with their own camos. Pack-a-Punch alternate ammo: Dead Wire, Blast Furnace, Thunder Wall, Fireworks and Turned. Widow's Wine webs zombies. Guns from the box, walls and Pack-a-Punch come out with a full rack. Characters call out the missing power at the start of maps with a power switch. Many co-op fixes (parties, joined players' damage, guns vanishing after a pump shotgun reload), a stutter fix and quieter logs: see the update notes.
 - **0.2.0 (alpha):** SPZombies now loads zombies maps itself, so no other mod is needed for them. Pick your wonder weapons (the Ray Gun plus up to two of the Thundergun, Ray Gun Mark II and Wunderwaffe), with an "any number" option for 30% less Dr. K points. The Thundergun is now optional. New optional guns: the Ray Gun Mark II, the Wunderwaffe DG-2 and the MP40. Crawlers: zombies can lose their legs to explosions from round 10. Zombies climb through windows, drop down ledges and die to the Wunderwaffe with the original-style animations. Headshots can open zombies' skulls, for every player in co-op too. The mystery box is less likely to give you the gun you just had. Memory is cleaned at each round change, so long matches no longer slow down. Many balance and co-op fixes: see the update notes.
 
 - **0.1.2 (alpha):** zombies maps now go in their own `SPZombies_Maps` folder (one `ZM_<MapName>` folder per map), ready for maps made with the SPZombies Map Kit. Maps can set their own starting gun and perk prices. Stronghold keeps working where it is. Fixed: after a quick knife or a perk drink, some guns from the box or a wall (ones your character had never examined) didn't come back to your hands. Fixed: in co-op, a player who bled out could come back the next round with no gun and stuck hands.

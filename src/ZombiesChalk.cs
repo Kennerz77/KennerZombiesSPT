@@ -17,9 +17,15 @@ namespace KennerZombies
         private const int Width = 512;
 
         /// <summary>The chalk picture of this model as seen from <paramref name="outOfWall"/>, and its size in metres.</summary>
-        public static Texture2D Draw(GameObject model, Vector3 outOfWall, Vector3 up, out Vector2 size)
+        public static Texture2D Draw(GameObject model, Vector3 outOfWall, Vector3 up, out Vector2 size) => Draw(model, outOfWall, up, out size, out _);
+
+        /// <summary>
+        /// As above, and where the middle of what was drawn is in the world (the board goes there: the model's measured box
+        /// can reach past what's drawn, user 2026-11-29: the M67's outline sat in one corner of a board four times its size).
+        /// </summary>
+        public static Texture2D Draw(GameObject model, Vector3 outOfWall, Vector3 up, out Vector2 size, out Vector3 middle)
         {
-            Texture2D shot = Shot(model, outOfWall, up, Width, out size);
+            Texture2D shot = Shot(model, outOfWall, up, Width, out size, out middle);
             if (shot == null)
                 return null;
             Texture2D chalk = Chalk(shot);
@@ -82,17 +88,57 @@ namespace KennerZombies
         }
 
         /// <summary>The model's plain white silhouette as seen from <paramref name="towards"/> (a HUD icon).</summary>
-        public static Texture2D Silhouette(GameObject model, Vector3 towards, Vector3 up, int width) => Shot(model, towards, up, width, out _);
+        public static Texture2D Silhouette(GameObject model, Vector3 towards, Vector3 up, int width) => Shot(model, towards, up, width, out _, out _);
 
-        private static Texture2D Shot(GameObject model, Vector3 outOfWall, Vector3 up, int width, out Vector2 size)
+        // Framed on what's drawn: shot once on the model's measured box, and when the drawing fills clearly less of the
+        // picture than that box (an M67's box reaches well past the grenade), shot again on the drawing alone
+        private static Texture2D Shot(GameObject model, Vector3 outOfWall, Vector3 up, int width, out Vector2 size, out Vector3 middle)
+        {
+            Bounds b = BoxGuns.VisibleBounds(model);
+            Texture2D shot = ShotOn(model, outOfWall, up, width, b, out size, out Vector3 camRight, out Vector3 camUp);
+            middle = b.center;
+            if (shot == null)
+                return null;
+            // The drawing's own extent in the picture
+            Color32[] px = shot.GetPixels32();
+            int pw = shot.width, ph = shot.height, x0 = pw, y0 = ph, x1 = -1, y1 = -1;
+            for (int y = 0; y < ph; y++)
+                for (int x = 0; x < pw; x++)
+                    if (px[y * pw + x].a > 60)
+                    {
+                        if (x < x0) x0 = x;
+                        if (x > x1) x1 = x;
+                        if (y < y0) y0 = y;
+                        if (y > y1) y1 = y;
+                    }
+            if (x1 < 0)
+                return shot;
+            float fw = (x1 - x0 + 1f) / pw, fh = (y1 - y0 + 1f) / ph;
+            float cx = (x0 + x1 + 1f) * 0.5f / pw - 0.5f, cy = (y0 + y1 + 1f) * 0.5f / ph - 0.5f;
+            // The first frame has a 5% margin round the box: a drawing that fills it is fine as it is
+            if (fw > 0.8f && fh > 0.8f && Mathf.Abs(cx) < 0.05f && Mathf.Abs(cy) < 0.05f)
+                return shot;
+            Object.Destroy(shot);
+            Vector3 drawn = b.center + camRight * (cx * size.x) + camUp * (cy * size.y);
+            // A box round just the drawing (its depth as before), the same 5% margin
+            float across = fw * size.x * 0.5f, upward = fh * size.y * 0.5f;   // half the drawing: the frame adds its 5% margin
+            Vector3 ext = camRight * across + camUp * upward;
+            var tight = new Bounds(drawn, new Vector3(Mathf.Abs(ext.x), Mathf.Abs(ext.y), Mathf.Abs(ext.z)) * 2f + Vector3.Scale(b.size, Abs(outOfWall)));
+            ZombiesPlugin.Log.LogInfo($"Chalk: {model.name}: the drawing filled {fw:P0} x {fh:P0} of its measured box, framed again on the drawing");
+            middle = drawn;
+            return ShotOn(model, outOfWall, up, width, tight, out size, out _, out _);
+        }
+
+        private static Vector3 Abs(Vector3 v) => new Vector3(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
+
+        private static Texture2D ShotOn(GameObject model, Vector3 outOfWall, Vector3 up, int width, Bounds b, out Vector2 size, out Vector3 camRight, out Vector3 camUp)
         {
             size = Vector2.one;
+            camRight = Vector3.right;
+            camUp = Vector3.up;
             Renderer[] renderers = model.GetComponentsInChildren<Renderer>(true);
             if (renderers.Length == 0)
                 return null;
-            // Framed on the gun as seen (its drawn meshes only): every renderer's box, hidden parts off to one side
-            // included, left pistols and SMGs off-centre on a too-wide board and the Thundergun a thin line (2026-11-13)
-            Bounds b = BoxGuns.VisibleBounds(model);
 
             // The picture's frame: the model's extent across and up the wall
             Vector3 right = Vector3.Cross(up, outOfWall).normalized;
@@ -147,6 +193,8 @@ namespace KennerZombies
             cam.nearClipPlane = 0.01f;
             cam.farClipPlane = 20f;
             cam.transform.SetPositionAndRotation(b.center + outOfWall * 5f, Quaternion.LookRotation(-outOfWall, up));
+            camRight = cam.transform.right;
+            camUp = cam.transform.up;
             var rt = new RenderTexture(pw, ph, 24, RenderTextureFormat.ARGB32);
             cam.targetTexture = rt;
             Texture2D shot = null;

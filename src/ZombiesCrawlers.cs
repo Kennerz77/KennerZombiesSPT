@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using BepInEx.Configuration;
 using Comfort.Common;
 using EFT;
@@ -22,6 +23,7 @@ namespace KennerZombies
         private const string Section = "25. Crawlers";
         private static ConfigEntry<int> _fromRound;
         private static ConfigEntry<float> _chance, _speed, _health;
+        private static ConfigEntry<bool> _low;
 
         // Profile ids of this match's crawlers (ids are new each match, so old ones never match again)
         private static readonly HashSet<string> Ids = new HashSet<string>();
@@ -37,6 +39,10 @@ namespace KennerZombies
             // A crawler kept whatever health it had left after the blast: late rounds' pools made them sponges (user, 2026-11-16)
             _health = config.Bind(Section, "Crawler health (share of full)", 0.25f, new ConfigDescription(
                 "A new crawler's health is cut to at most this share of a zombie's full health this round.", new AcceptableValueRange<float>(0.05f, 1f)));
+            // The body's capsule stayed standing height under a crawler (only its look and hit boxes went low): players
+            // bumped into an invisible standing zombie (user's list, 2026-11-26)
+            _low = config.Bind(Section, "Crawlers crouch (low body)", true,
+                "A crawler's body is held crouched, so its collision is low like it looks (the game's own crouch; the crawl animation stays on top).");
         }
 
         public static float SpeedOfWalker => _speed?.Value ?? 0.4f;
@@ -71,6 +77,20 @@ namespace KennerZombies
             catch (Exception e)
             {
                 ZombiesPlugin.Log.LogWarning($"[crawler] making a crawler failed: {e.Message}");
+            }
+        }
+
+        /// <summary>Dev (cheat menu, on the host): every living zombie a crawler now, to watch them crawl.</summary>
+        public static void MakeAll()
+        {
+            GameWorld world = Singleton<GameWorld>.Instance;
+            if (world == null || !ZombiesMatch.Active || !ZombiesNet.IsHost)
+                return;
+            foreach (Player z in world.AllAlivePlayersList.Where(p => ZombiesTeam.IsZombie(p) && !Is(p)).ToList())
+            {
+                Make(z, null);
+                if (ZombiesNet.Online)
+                    ZombiesNet.Crawler(z.ProfileId);
             }
         }
 
@@ -113,9 +133,11 @@ namespace KennerZombies
         {
             private static readonly string[] Calves = { "Base HumanLCalf", "Base HumanRCalf" };
             private readonly List<Transform> _calves = new List<Transform>();
+            private Player _p;
 
             public void Init(Player p)
             {
+                _p = p;
                 Transform pelvis = p.PlayerBones?.Pelvis?.Original;
                 Transform root = pelvis != null ? pelvis.parent : p.Transform.Original;
                 if (root == null)
@@ -133,6 +155,16 @@ namespace KennerZombies
                 for (int i = 0; i < _calves.Count; i++)
                     if (_calves[i] != null)
                         _calves[i].localScale = new Vector3(0.01f, 0.01f, 0.01f);
+                // Crouched, on the game that runs the bot (it has the real BotOwner; teammates' copies follow its pose)
+                try
+                {
+                    if (_low?.Value != false && _p != null && _p.AIData?.BotOwner != null && _p.HealthController != null
+                        && _p.HealthController.IsAlive && _p.MovementContext != null && _p.MovementContext.PoseLevel > 0.02f)
+                        _p.MovementContext.SetPoseLevel(0f, true);
+                }
+                catch
+                {
+                }
             }
 
             // At each knee: the body-hit blood out of the stump, and a splash on the floor below
