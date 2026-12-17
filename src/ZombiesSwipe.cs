@@ -66,11 +66,14 @@ namespace KennerZombies
             _lunge = config.Bind(section, "Knife: lunge (m)", 1.2f, new ConfigDescription(
                 "How far the arcade melee lunges at a zombie just out of reach (0: no lunge).", new AcceptableValueRange<float>(0f, 2f)));
             Headset = config.Bind(section, "Headset sound (everyone)", HeadsetSound.None, new ConfigDescription(
-                "What everyone hears through in a zombies match, whatever headset they wear (it's only a look): None = no headset " +
-                "effect at all (the game's plain hearing), ComTac = the ComTac VI's. Next match."));
+                "What you hear through in a zombies match, whatever headset you wear (it's only a look): None = no headset " +
+                "effect at all (the game's plain hearing), ComTac = the ComTac VI's, ComTac2 = the Peltor ComTac II's (louder " +
+                "steps, quieter guns). Changes at once, mid-match too."));
+            // Mid-match: EFT works the headset sound out again (user, 2026-12-11: "can be toggled on or off anytime even mid game")
+            Headset.SettingChanged += (s, e) => ZombiesGearFree.HeadsetChanged();
         }
 
-        public enum HeadsetSound { None, ComTac }
+        public enum HeadsetSound { None, ComTac, ComTac2 }
 
         public static ConfigEntry<HeadsetSound> Headset;
         private static ConfigEntry<float> _animSpeed, _every, _lunge;
@@ -288,16 +291,24 @@ namespace KennerZombies
                 Vector3 chest = me.Transform.position + Vector3.up * 1.0f;
                 if (!Physics.Raycast(chest, dir, lunge + 0.4f, LayersMaskController.HighPolyWithTerrainMask, QueryTriggerInteraction.Ignore))
                 {
-                    // Stuck in the lunge until the swing is over
-                    _lockUntil = Mathf.Max(Time.time + 0.22f, swingEnds);
+                    // Stuck only while the lunge carries you (user, 2026-12-08: "knife lunge movement freeze up is long":
+                    // the lock held you until the swing ended, about 0.3 s at 2% speed, then the walk had to build up again)
+                    _lockUntil = Time.time + 0.22f;
                     float moved = 0f, start = Time.time;
                     while (moved < lunge && Time.time - start < 0.2f && me != null)
                     {
                         float step = Mathf.Min(lunge - moved, lunge * Time.deltaTime / 0.1f);
-                        me.Transform.position += dir * step;
+                        // Through the character's own collision, as walking is (a bug report, 2026-12-04: spamming the
+                        // knife put players through barricades and walls: the lunge set the position straight, and its one
+                        // chest-high ray let it slip through a window over the sill or under a rail). The speed limit is
+                        // lifted for the step, as EFT does for a moving platform; blocked: the lunge ends there.
+                        if (!LungeStep(me, dir * step))
+                            break;
                         moved += step;
                         yield return null;
                     }
+                    // The lunge is over (arrived or blocked): you walk again at once
+                    _lockUntil = Time.time;
                 }
             }
             else
@@ -305,6 +316,28 @@ namespace KennerZombies
             if (me == null || !ZombiesMatch.Active || ZombiesDowned.Mine != ZombiesDowned.State.Up)
                 yield break;
             LandSound(me, Swing(me));
+        }
+
+        // One step of a lunge through the player's character controller: false when something stopped most of it
+        private static bool LungeStep(Player me, Vector3 step)
+        {
+            var cc = me.CharacterController;
+            if (cc == null)
+                return false;
+            Vector3 before = me.Transform.position;
+            float limit = cc.SpeedLimit;
+            cc.SpeedLimit = -1f;
+            try
+            {
+                cc.Move(step, Mathf.Max(Time.deltaTime, 0.001f));
+            }
+            finally
+            {
+                cc.SpeedLimit = limit;
+            }
+            Vector3 went = me.Transform.position - before;
+            went.y = 0f;
+            return went.magnitude >= step.magnitude * 0.5f;
         }
 
         // ---------- The Swipe (the default melee): arms and gun drop away, a knife swipes, they come back ----------

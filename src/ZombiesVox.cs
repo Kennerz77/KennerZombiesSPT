@@ -102,6 +102,19 @@ namespace KennerZombies
         private static bool EndScene => ZombiesGameOver.Active || ZombiesExfil.Escaped;
 
         /// <summary>The line playing now cut off (an end scene begins).</summary>
+        /// <summary>
+        /// A line that must not be lost to whatever is playing (the 115 rocks, user 2026-12-07: "shouldnt there also be
+        /// voicelines for finding or interacting with an easter egg rock"): the current line cut, the pauses waived.
+        /// </summary>
+        public static void SayNow(string category)
+        {
+            Hush();
+            _quietUntil = 0f;
+            _lastLineAt = -100f;
+            Next.Remove(category);
+            Say(category, 1f, 0f);
+        }
+
         public static void Hush()
         {
             if (_source != null && _source.isPlaying)

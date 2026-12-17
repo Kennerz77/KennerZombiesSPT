@@ -25,6 +25,10 @@ namespace KennerZombies
         private bool _looking;
         private float _nextCheck;
 
+        /// <summary>Instead of the target's own colliders: the look counts on this box (a big machine with no colliders of its
+        /// own, or a trigger), within the distance.</summary>
+        public Bounds? LookBox;
+
         // The hideout camera isn't tagged MainCamera, so Camera.main is unreliable there
         internal static Camera ActiveCamera => CameraManager.Exist ? CameraManager.Instance.Camera : Camera.main;
 
@@ -113,7 +117,9 @@ namespace KennerZombies
             // draws fewer pixels than the screen has, and the screen's middle aimed the ray up and right of the crosshair
             // (a player's prompts showed while looking at the floor, 2026-11-26)
             Ray ray = camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-            int count = Physics.RaycastNonAlloc(ray, _hits, distance, ~0, QueryTriggerInteraction.Ignore);
+            if (LookBox.HasValue)
+                return LookBox.Value.IntersectRay(ray, out float boxDistance) && boxDistance <= distance;
+            int count = Physics.RaycastNonAlloc(ray, _hits, distance, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore);
 
             RaycastHit? nearest = null;
             for (int i = 0; i < count; i++)

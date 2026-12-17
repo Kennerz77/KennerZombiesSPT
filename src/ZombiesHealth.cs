@@ -81,6 +81,13 @@ namespace KennerZombies
 
         public static void Clear() => Pools.Clear();
 
+        /// <summary>A zombie's health set outright (a hellhound's own health for its round).</summary>
+        public static void SetPool(Player zombie, float health)
+        {
+            if (zombie != null)
+                Pools[zombie] = Mathf.Max(1f, health);
+        }
+
         /// <summary>A zombie's health left cut to at most <paramref name="share"/> of the round's full (a new crawler).</summary>
         public static void CapPool(Player zombie, float share)
         {
@@ -114,6 +121,8 @@ namespace KennerZombies
             // Wunderwaffe's lightning too: every zombie in the chain dies, every round, as in the original (user, 2026-11-16)
             bool thundergun = hit.Weapon != null && ZombiesAmmo.IsThundergun(hit.Weapon as Item);
             bool wunderwaffe = hit.Weapon is Item w && w.TemplateId.ToString() == ZombiesAmmo.WunderwaffeId;
+            if (thundergun)
+                ZombiesNova.Thundered(zombie);
             // Turned (Pack-a-Punch's Alternate Ammo), on any hit: it fights on the players' side now, as good as new
             if (ZombiesAltAmmo.TurnInstead(zombie, hit))
             {
@@ -130,7 +139,8 @@ namespace KennerZombies
             Pools[zombie] = pool;
             hit.Damage = 0.01f;
             // Lived through a blast: from round 10 it may lose its legs (crawler)
-            ZombiesCrawlers.AfterHit(zombie, hit);
+            if (!ZombiesDogs.Is(zombie) && !ZombiesNova.Is(zombie))
+                ZombiesCrawlers.AfterHit(zombie, hit);
             ZombiesDebug.Log($"zombie hit: {pool:0} of {Full:0} left ({(hit.HittedBallisticCollider is BodyPartCollider c ? c.BodyPartType.ToString() : ZombiesRules.HitPart?.ToString() ?? "part unknown")}, {(hit.Weapon as Item)?.ShortName?.Localized() ?? "no gun"})");
         }
 
@@ -196,8 +206,14 @@ namespace KennerZombies
             _dmgM14 = config.Bind(s, "Damage: M1A", 110f, D("A body shot from the M1A, the early wall rifle: 2 body shots or 1 to the head at round 2.", 1000f, 87));
             _dmgPistol = config.Bind(s, "Damage: pistols", 65f, D("A body shot from a typical pistol round (9x19 / 5.7: ~60). A round 4 zombie has 450.", 1000f, 87));
             // 220 -> 500 (user, 2026-11-15: "a big damage gun for its big calibre"); new key so the saved 220 doesn't carry over
-            _dmgDeagle = config.Bind(s, "Damage: Desert Eagle body shot", 500f, D("A body shot from any .50 AE Desert Eagle, whatever the round (x3 to the head). Round 10 (950): 2 body shots or 1 to the head.", 2000f, 87));
-            _dmgRsh = config.Bind(s, "Damage: RSh-12", 300f, D("A body shot from the RSh-12 revolver, whatever the round. Round 5 (550): 2 body shots or 1 to the head.", 2000f, 87));
+            // 500 -> 800 and 300 -> 550 (user, 2026-12-11: "deagle and rsh need to do more dmg to zombies a good chunk more");
+            // a value still at the old default moves to the new one
+            _dmgDeagle = config.Bind(s, "Damage: Desert Eagle body shot", 800f, D("A body shot from any .50 AE Desert Eagle, whatever the round (x3 to the head). Round 10 (950): 2 body shots or 1 to the head; one head shot to about round 20.", 2000f, 87));
+            _dmgRsh = config.Bind(s, "Damage: RSh-12", 550f, D("A body shot from the RSh-12 revolver, whatever the round. Round 5 (550): 1 body shot; round 10 (950): 2 body shots or 1 to the head.", 2000f, 87));
+            if (Mathf.Abs(_dmgDeagle.Value - 500f) < 0.01f)
+                _dmgDeagle.Value = 800f;
+            if (Mathf.Abs(_dmgRsh.Value - 300f) < 0.01f)
+                _dmgRsh.Value = 550f;
             _rayHit = config.Bind(s, "Damage: Ray Gun hit", 1000f, D("A Ray Gun bolt hitting a zombie (about 1000: one shot to about round 9). Pack-a-Punched doubles it.", 5000f, 86));
             _raySplash = config.Bind(s, "Damage: Ray Gun splash", 300f, D("The Ray Gun blast at its centre (less further out). Pack-a-Punched doubles it.", 5000f, 86));
             _mk2Hit = config.Bind(s, "Damage: Ray Gun Mark II hit", 2000f, D("A Ray Gun Mark II bolt hitting a zombie (the original's 2000).", 10000f, 86));

@@ -22,14 +22,31 @@ namespace KennerZombies
     /// </summary>
     internal static class ZombiesExfil
     {
-        public enum Phase : byte { None, Locked, Ready, Holding, Open, Done, Closing }
+        // Ordered appended (the phase goes over the net as its number)
+        public enum Phase : byte { None, Locked, Ready, Holding, Open, Done, Closing, Ordered }
+
+        /// <summary>
+        /// On a map with dog rounds (user, 2026-12-09) the exfil is ordered a round ahead: in the round before a dog round
+        /// (14, 19, 24...) the lever orders it, the next round is zombies instead of hellhounds and the exfil starts with it.
+        /// Nobody getting out is a failed exfil and the game goes on.
+        /// </summary>
+        public static bool Ordering => ZombiesDogs.MapHasDogs;
+
+        /// <summary>The round the exfil was ordered for (no hellhounds in it), or -1.</summary>
+        public static int OrderedFor { get; private set; } = -1;
 
         public static Phase Now { get; private set; }
         private static float _left;
         private static bool _paused;
         private static float _nextSend;
         private static Vector3? _activator;
-        private static readonly List<MapEditor.Entry> Hold = new List<MapEditor.Entry>(), Zone = new List<MapEditor.Entry>();
+        private static readonly List<MapEditor.Entry> Hold = new List<MapEditor.Entry>(), Zone = new List<MapEditor.Entry>(), NotOut = new List<MapEditor.Entry>();
+
+        /// <summary>The hold area's boxes, the exit zone's boxes, and what is no way out of them (barricade windows,
+        /// blockers): for the marks in the world (ZombiesExfilMarks).</summary>
+        public static IEnumerable<MapEditor.Entry> HoldBoxes => Hold.Where(e => e.Size != null && e.Size.Length >= 3);
+        public static IEnumerable<MapEditor.Entry> ZoneBoxes => Zone.Where(e => e.Size != null && e.Size.Length >= 3);
+        public static IEnumerable<MapEditor.Entry> NotWaysOut => NotOut;
         private static ConfigEntry<float> _holdSeconds, _windowSeconds, _bonus;
 
         /// <summary>You left by the exfil this match (the XP bonus goes on).</summary>
@@ -101,7 +118,7 @@ namespace KennerZombies
             _swarmMax = config.Bind(s, "Swarm: most zombies at once", 32, new ConfigDescription(
                 "How many can be alive at once during the exfil swarm (normal rounds: 'Most zombies at once').", new AcceptableValueRange<int>(1, 60)));
             _swarmSprint = config.Bind(s, "Swarm: everyone sprints", true, new ConfigDescription(
-                "Every zombie spawned during the exfil swarm sprints, whatever the round."));
+                "The exfil swarm comes faster than the round: a quarter sprint, near half run, the rest at the round's pace."));
         }
 
         /// <summary>The match is built: the map's exfil pieces read.</summary>
@@ -116,6 +133,8 @@ namespace KennerZombies
                     Hold.Add(e);
                 else if (e.Type == MapEditor.Kind.ExfilZone)
                     Zone.Add(e);
+                else if (ZombiesExfilMarks.NotAWayOut(e))
+                    NotOut.Add(e);
             }
             if (Present)
             {
@@ -147,9 +166,12 @@ namespace KennerZombies
             _activator = null;
             Hold.Clear();
             Zone.Clear();
+            NotOut.Clear();
+            ZombiesExfilMarks.Clear();
             Escaped = false;
             _left = 0f;
             _paused = false;
+            OrderedFor = -1;
         }
 
         /// <summary>A round started (each game): from round 15 the lever can be thrown.</summary>
@@ -157,17 +179,27 @@ namespace KennerZombies
         // hold waits for the next
         public const int ExfilEvery = 5;
 
-        public static bool IsExfilRound(int r) => r >= ZombiesRounds.ExfilRound && (r - ZombiesRounds.ExfilRound) % ExfilEvery == 0;
+        public static bool IsExfilRound(int r) => Ordering
+            // Ordered a round ahead: the round before each dog round from 14 (the exfil itself comes in place of the dogs)
+            ? r >= ZombiesRounds.ExfilRound - 1 && ZombiesDogs.IsDogSlot(r + 1)
+            : r >= ZombiesRounds.ExfilRound && (r - ZombiesRounds.ExfilRound) % ExfilEvery == 0;
 
         /// <summary>
         /// An exfil room's door (a door marked OpensForExfil: a jail door) stands open now: in an exfil round, from the lever
         /// being ready until the exfil's done or has failed (user, 2026-11-28: "a jail door blocking access until the 15th and
         /// every 5th round")
         /// </summary>
-        public static bool RoomOpen => Present && (Now == Phase.Ready || Now == Phase.Holding || Now == Phase.Open || Now == Phase.Closing || Now == Phase.Done);
+        public static bool RoomOpen => Present && (Now == Phase.Ready || Now == Phase.Ordered || Now == Phase.Holding || Now == Phase.Open || Now == Phase.Closing || Now == Phase.Done);
 
         public static int NextExfilRound(int r)
         {
+            if (Ordering)
+            {
+                for (int n = Math.Max(r, ZombiesRounds.ExfilRound - 1); n < r + 400; n++)
+                    if (IsExfilRound(n))
+                        return n;
+                return ZombiesRounds.ExfilRound - 1;
+            }
             if (r <= ZombiesRounds.ExfilRound)
                 return ZombiesRounds.ExfilRound;
             int k = (r - ZombiesRounds.ExfilRound + ExfilEvery - 1) / ExfilEvery;
@@ -176,6 +208,13 @@ namespace KennerZombies
 
         public static void RoundStarted(int round)
         {
+            // Ordered last round: the exfil starts with this one (the host's word reaches the others)
+            if (Now == Phase.Ordered)
+            {
+                if (round >= OrderedFor && ZombiesNet.IsHost)
+                    Begin();
+                return;
+            }
             bool exfilRound = IsExfilRound(round);
             if (Now == Phase.Locked && exfilRound)
             {
@@ -261,6 +300,13 @@ namespace KennerZombies
         // The exfil starts (solo, or the vote passed: on the host)
         private static void Begin()
         {
+            if (Ordering && Now == Phase.Ready)
+            {
+                ZombiesPlugin.Log.LogInfo($"Zombies exfil: the lever's thrown, the exfil is ordered for round {ZombiesRounds.Round + 1}");
+                Set(Phase.Ordered, 0f, false, null);
+                ZombiesNet.Exfil((byte)Now, 0f, false, null);
+                return;
+            }
             ZombiesPlugin.Log.LogInfo("Zombies exfil: the lever's thrown, hold the area");
             Set(Phase.Holding, _holdSeconds?.Value ?? 90f, false, null);
             ZombiesNet.Exfil((byte)Now, _left, false, null);
@@ -503,6 +549,12 @@ namespace KennerZombies
                 }
                 if (allOut || Now == Phase.Closing && (_left <= 0f || ExtractingNow.Count == 0))
                 {
+                    // An ordered exfil nobody got out by: failed, and the game goes on (user, 2026-12-09)
+                    if (Ordering && Extracted.Count == 0)
+                    {
+                        Fail();
+                        return;
+                    }
                     List<string> out_ = Extracted.ToList();
                     ZombiesNet.Exfil((byte)Phase.Done, 0f, false, out_);
                     Set(Phase.Done, 0f, false, out_);
@@ -529,6 +581,11 @@ namespace KennerZombies
                 return;
             switch (phase)
             {
+                case Phase.Ordered:
+                    OrderedFor = ZombiesRounds.Round + 1;
+                    ZombiesDogs.NoDogsNext();
+                    ZombiesPlugin.Notify($"Exfil ordered: it starts with round {OrderedFor} (no hellhounds that round)");
+                    break;
                 case Phase.Holding:
                     ZombiesPlugin.Notify("Exfil called: hold the area!");
                     Music(true);
@@ -542,7 +599,7 @@ namespace KennerZombies
                     ZombiesPlugin.Notify("The exfil is closing!");
                     break;
                 case Phase.Locked:
-                    if (was == Phase.Holding)
+                    if (was == Phase.Holding || was == Phase.Open || was == Phase.Closing)
                         Failed();
                     break;
                 case Phase.Done:
@@ -798,6 +855,7 @@ namespace KennerZombies
             switch (Now)
             {
                 case Phase.Locked: return $"Round {NextExfilRound(ZombiesRounds.Round + 1)}";
+                case Phase.Ordered: return $"Round {OrderedFor}";
                 case Phase.Ready: return "Lever";
                 case Phase.Holding: return $"Hold {Mathf.RoundToInt(Progress * 100f)}%{(_paused ? " (empty)" : "")}";
                 case Phase.Open: return $"Open {Clock(_left)}";
@@ -831,10 +889,12 @@ namespace KennerZombies
                 float a = Mathf.Clamp01((_readyUntil - Time.time) / 1f);
                 _style.fontSize = Mathf.RoundToInt(48f * k);
                 bool flash = Mathf.Repeat(Time.time, 0.6f) < 0.4f;
-                ZombiesHud.Banner(0.13f, "EXFIL READY THIS ROUND!", new Color(0.3f, 1f, 0.35f), k, 40f, a * (flash ? 1f : 0.75f));
+                ZombiesHud.Banner(0.13f, Ordering ? "EXFIL CAN BE CALLED FOR NEXT ROUND!" : "EXFIL READY THIS ROUND!", new Color(0.3f, 1f, 0.35f), k, 40f, a * (flash ? 1f : 0.75f));
             }
             if (Voting)
                 DrawVote();
+            if (Now == Phase.Ordered)
+                DrawOrdered();
             if (Now == Phase.Holding)
                 DrawHoldBar();
             else if (Now == Phase.Open || Now == Phase.Closing)
@@ -847,6 +907,37 @@ namespace KennerZombies
                 if (_extracting)
                     ZombiesHud.Banner(0.17f, $"EXFILTRATING {Mathf.CeilToInt(_extractLeft)}", new Color(0.3f, 1f, 0.35f), k2, 44f);
             }
+        }
+
+        // Ordered for next round: the exfil symbol at the top left with a word to get ready, for the whole round (user,
+        // 2026-12-13: "we need an icon or something in the top left to say exfil has been pre ordered and to prepare for
+        // the next round")
+        private static void DrawOrdered()
+        {
+            if (!_iconTried)
+            {
+                _iconTried = true;
+                _icon = ZombiesDowned.LoadPng("zm_exfil_icon.png");
+            }
+            float k = Screen.height / 1080f;
+            float size = 56f * k, x = 28f * k, y = Screen.height * 0.16f;
+            Color was = GUI.color;
+            float pulse = 0.85f + 0.15f * Mathf.Sin(Time.time * 3f);
+            if (_icon != null)
+            {
+                float w = size * _icon.width / Mathf.Max(1f, _icon.height);
+                GUI.color = new Color(1f, 1f, 1f, pulse);
+                GUI.DrawTexture(new Rect(x, y, w, size), _icon);
+                x += w + 12f * k;
+            }
+            GUI.color = was;
+            TextAnchor anchor = _style.alignment;
+            _style.alignment = TextAnchor.MiddleLeft;
+            _style.fontSize = Mathf.RoundToInt(22f * k);
+            Shadowed(new Rect(x, y + 2f * k, 520f * k, size * 0.5f), "EXFIL ORDERED", new Color(0.3f, 1f, 0.35f, pulse));
+            _style.fontSize = Mathf.RoundToInt(16f * k);
+            Shadowed(new Rect(x, y + size * 0.5f, 520f * k, size * 0.45f), $"Get ready: it starts with round {OrderedFor}", new Color(1f, 0.92f, 0.7f));
+            _style.alignment = anchor;
         }
 
         // ---------- The exfil symbol (user, 2026-11-10): on screen over everything, like the revive icon ----------
@@ -975,7 +1066,11 @@ namespace KennerZombies
     /// <summary>The exfil's own each-frame and on-screen (on the plugin object).</summary>
     internal class ZombiesExfilHud : MonoBehaviour
     {
-        private void Update() => ZombiesExfil.Tick();
+        private void Update()
+        {
+            ZombiesExfil.Tick();
+            ZombiesExfilMarks.Tick();
+        }
         private void OnGUI() => ZombiesExfil.Draw();
     }
 
@@ -1017,10 +1112,15 @@ namespace KennerZombies
 
         private IEnumerable<(string, Action)> Options()
         {
-            if (ZombiesExfil.Now == ZombiesExfil.Phase.Locked)
-                yield return ($"Exfil (round {ZombiesExfil.NextExfilRound(ZombiesRounds.Round + (ZombiesExfil.IsExfilRound(ZombiesRounds.Round) ? 0 : 1))})", (Action)ZombiesMatch.Deny);
+            // The lever is on the power (user, 2026-12-13: "should say Power not on first / when power on then say Exfil is
+            // unavailable"): no call before the power's on, and outside its rounds it only says it can't be called. Greyed
+            // with no key and no action (user, 2026-12-13: the "Press E" showed and the press played "not enough money")
+            if (!ZombiesMatch.PowerIsOn && !ZombiesMatch.AlwaysPowered)
+                yield return ("Power not on", null);
+            else if (ZombiesExfil.Now == ZombiesExfil.Phase.Locked)
+                yield return ("Exfil is unavailable", null);
             else
-                yield return ("Call the exfil (hold the area)", (Action)Throw);
+                yield return (ZombiesExfil.Ordering ? $"Call the exfil for round {ZombiesRounds.Round + 1} (no hellhounds; hold the area)" : "Call the exfil (hold the area)", (Action)Throw);
         }
 
         private void Throw()

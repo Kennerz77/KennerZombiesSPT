@@ -152,7 +152,7 @@ namespace KennerZombies
                 __instance._difficulty.text = "ROUND BASED";
                 __instance._players.text = "1-4";
                 LocationSettings.Location spot = string.IsNullOrEmpty(map.MapSelectSpot) ? null
-                    : session?.LocationSettings?.locations?.Values.FirstOrDefault(l => l.Id == map.MapSelectSpot);
+                    : session?.LocationSettings?.locations?.Values.FirstOrDefault(l => string.Equals(l.Id, map.MapSelectSpot, StringComparison.OrdinalIgnoreCase));
                 Sprite own = Banner(map.Map);
                 if (own != null && __instance._banner != null)
                 {
@@ -278,7 +278,7 @@ namespace KennerZombies
                     if (string.IsNullOrEmpty(map.MapSelectSpot))
                         continue;
                     LocationSettings.Location zombies = locations.Values.FirstOrDefault(l => l.Id == map.Map);
-                    LocationSettings.Location spot = locations.Values.FirstOrDefault(l => l.Id == map.MapSelectSpot);
+                    LocationSettings.Location spot = locations.Values.FirstOrDefault(l => string.Equals(l.Id, map.MapSelectSpot, StringComparison.OrdinalIgnoreCase));
                     if (zombies != null && spot != null)
                     {
                         zombies.IconX = spot.IconX;

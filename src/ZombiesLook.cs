@@ -143,7 +143,9 @@ namespace KennerZombies
         {
             RainTest();
             float floor = _fog?.Value ?? 0f;
-            if (floor <= 0f || !ZombiesMatch.Active)
+            // A hellhound round's fog, rolling in and out (ZombiesDogs): on top of the haze, the sky's light untouched
+            float dogs = ZombiesDogs.Fog;
+            if ((floor <= 0f && dogs <= 0.0001f) || !ZombiesMatch.Active)
                 return;
             TOD_Scattering sc = WorldFog;
             if (sc == null)
@@ -152,7 +154,7 @@ namespace KennerZombies
             // that is about nothing by day (the map's held 13:00), so the slider "changed nothing" (user, 2026-11-09)
             float held = MapWeather.Held != null ? MapWeather.Held.Fog : 0f;
             float density = floor + Mathf.Max(0f, held) * (_fogPerSlider?.Value ?? 0.15f);
-            sc.GlobalDensity = Mathf.Max(density, _weatherFog);
+            sc.GlobalDensity = Mathf.Max(density, _weatherFog) + dogs;
             sc.ZeroLevel = _fogGround?.Value ?? 0f;
             // EFT's other fog renderer (MBOIT), when the camera uses it, takes the same thickness
             if (sc.MBOIT && WeatherController.Instance != null)

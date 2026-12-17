@@ -22,7 +22,7 @@ namespace KennerZombies
     /// </summary>
     internal static class ZombiesRounds
     {
-        private const float FirstRoundAfter = 2f, RoundBreak = 10f, FarDistance = 60f, FarSeconds = 10f, SpawnerRange = 45f;
+        private const float FirstRoundAfter = 2f, RoundBreak = 10f, FarDistance = 60f, FarSeconds = 10f, SpawnerRange = 30f; // SpawnerRange under LeftBehindDistance: a new zombie is never "left behind" at once
         private const float BoardTearSeconds = 1.5f, BarricadeReach = 1.7f, FeedReach = 35f;
 
         // Each zombie's barricade: it goes there first, tears it down and climbs in, and only then hunts 
@@ -35,7 +35,7 @@ namespace KennerZombies
         public static ConfigEntry<int> MaxAlive;
         public static ConfigEntry<string> ZombieType;
         public static ConfigEntry<float> FirstSpawnDelay, WalkSpeed, CounterX, CounterY, CounterSize, Toughness;
-        public static ConfigEntry<int> HardestRound;
+        public static ConfigEntry<int> HardestRound, FastestRound;
         public static ConfigEntry<bool> ShowLeft;
         public static ConfigEntry<float> RoundGap, SpawnGrace;
 
@@ -44,7 +44,10 @@ namespace KennerZombies
         /// user, 2026-11-08: the original's curve to round 25, then the game stays as hard and can go on). The original itself has no cap
         /// (the original game 4 brought one in).
         /// </summary>
-        public static int Hard(int round) => Math.Min(round, Math.Max(1, HardestRound?.Value ?? 25));
+        public static int Hard(int round) => Math.Min(round, Math.Max(1, HardestRound?.Value ?? 20));
+
+        /// <summary>The round the zombies' speed is made for: held sooner than their health ("Speed stops at round").</summary>
+        private static int Quick(int round) => Math.Min(Hard(round), Math.Max(1, FastestRound?.Value ?? 12));
         public static ConfigEntry<bool> TearSwing, VaultAnim;
         public static ConfigEntry<float> BoardSeconds;
         public static ConfigEntry<int> WaddleRounds, SprintersFrom, LastSprintsFrom;
@@ -55,6 +58,13 @@ namespace KennerZombies
 
         public static int Round { get; private set; }
         private static int _toSpawn, _spawnedThisRound, _inFlight, _playerTurn;
+        // This round is a hellhound round (ZombiesDogs): only dogs come
+        private static bool _dogRound;
+        // Dogs on their way in a mixed round (their lightning ball showing), for the cap on dogs at once
+        private static int _dogBalls;
+
+        /// <summary>This round is a hellhound round (dogs only, no power-ups from them).</summary>
+        public static bool DogRound => _dogRound;
         private static float _nextSpawn, _roundStartsAt = -1f, _nextCheck;
         private static readonly Dictionary<BotOwner, float> Alive = new Dictionary<BotOwner, float>(); // zombie -> time it went far
         private static readonly Dictionary<BotOwner, float> NextTear = new Dictionary<BotOwner, float>();
@@ -66,6 +76,11 @@ namespace KennerZombies
         /// <summary>The zombie is busy: climbing in, swinging or tearing a board.</summary>
         public static bool IsBusy(BotOwner z) => z != null && Busy.Contains(z);
         private static List<(Vector3 position, Quaternion rotation)> _spawners = new List<(Vector3, Quaternion)>();
+
+        // Spawns whose zombie comes in silently (no rise out of the ground: a hidden spot it walks out of), and spawns inside
+        // the play area whose zombie hunts at once (never sent to a barricade, even one whose outside faces it). By position,
+        // like SpawnZones; set by the layout (MapEditor.Entry.Appears / Inside).
+        private static readonly HashSet<Vector3> AppearSpawns = new HashSet<Vector3>(), InsideSpawns = new HashSet<Vector3>();
         private static GUIStyle _style;
 
         public static void Bind(ConfigFile config, string section)
@@ -75,8 +90,12 @@ namespace KennerZombies
             ZombieType = config.Bind(section, "Zombie bot type", "infectedAssault", "EFT's bot role spawned as zombies (infectedAssault: EFT's infected).");
             // The original: 2 s at round 1, 5% quicker a round (6 s left only 2-6 alive at once even at round 4 and rounds dragged, user
             // 2026-11-09). New key so the old saved 6 isn't kept.
-            FirstSpawnDelay = config.Bind(section, "Seconds between spawns, round 1", 2f, new ConfigDescription(
+            // 2 -> 1.4 and left behind 8 -> 6 s (user, 2026-12-12: "zombie spawning is faster keep the gameplay going
+            // nicely"); a value still at the old default moves
+            FirstSpawnDelay = config.Bind(section, "Seconds between spawns, round 1", 1.4f, new ConfigDescription(
                 "Seconds between zombies spawning in round 1; 5% quicker each round after.", new AcceptableValueRange<float>(0.5f, 15f)));
+            if (Mathf.Abs(FirstSpawnDelay.Value - 2f) < 0.001f)
+                FirstSpawnDelay.Value = 1.4f;
             CounterX = config.Bind("6. Scores on screen", "Round counter across", 0.02f, new ConfigDescription(
                 "The round number's gap from the right edge of the screen (it sits in the top right corner).", new AcceptableValueRange<float>(0f, 1f)));
             CounterY = config.Bind("6. Scores on screen", "Round counter up", 0.977f, new ConfigDescription(
@@ -90,15 +109,29 @@ namespace KennerZombies
             OutsideMost = config.Bind(section, "Zombie still outside: comes again after (s)", 75f, new ConfigDescription(
                 "A zombie that hasn't climbed in this long after spawning is taken away and spawns again at a way in near the players.",
                 new AcceptableValueRange<float>(20f, 600f)));
+            LeftBehind = config.Bind(section, "Zombie left behind: comes again after (s)", 6f, new ConfigDescription(
+                "A zombie out of every player's sight and in a zone no player is in, with no player within 35 m (12 m when its zone isn't next to any player's), for this long, is taken away and spawns again at a way in near the players (players running between rooms: the zombies catch up). 0: off.",
+                new AcceptableValueRange<float>(0f, 60f)));
+            if (Mathf.Abs(LeftBehind.Value - 8f) < 0.001f)
+                LeftBehind.Value = 6f;
             LastFewMost = config.Bind(section, "Last two zombies: round moves on after (s)", 90f, new ConfigDescription(
                 "With two or fewer zombies left in a round for this long, they die (unless fighting a player right then) and the next round starts.",
                 new AcceptableValueRange<float>(20f, 600f)));
             RoundGap = config.Bind(section, "Pause between rounds (s)", 3f, new ConfigDescription(
-                "Quiet time after the round-end music finishes before the next round starts.", new AcceptableValueRange<float>(0f, 20f)));
-            HardestRound = config.Bind(section, "Hardest round", 25, new ConfigDescription(
+                "Quiet time after the round-end music finishes before the next round starts. A round-end music of 12 s or more has none: the next round cuts it at 12 s, as the original does.", new AcceptableValueRange<float>(0f, 20f)));
+            HardestRound = config.Bind(section, "Hardest round", 20, new ConfigDescription(
                 "Zombies stop getting tougher here (the classic numbers up to it): their health, how many come, how fast they spawn and " +
                 "walk stay at this round's from then on, so a match can go on as long as you can hold out. The round counter keeps counting.",
                 new AcceptableValueRange<int>(5, 100)));
+            // User, 2026-12-14 (round 23, Pack-a-Punched with perks): "zombies are hard to kill ... and theyre way too quick
+            // their speed should cap with their hp too": the health stops at 20 (2,710; was 25: 4,365) and the speed at 12
+            // (a third of them sprint, the rest run; every one sprinted from 18). A value at the old default moves over
+            if (HardestRound.Value == 25)
+                HardestRound.Value = 20;
+            FastestRound = config.Bind(section, "Speed stops at round", 12, new ConfigDescription(
+                "Zombies stop getting quicker here: how many walk, run and sprint stays at this round's mix from then on (12: about a third " +
+                "sprint, the rest run; 18 or more: every one sprints). Never past the hardest round.",
+                new AcceptableValueRange<int>(1, 100)));
             Toughness = config.Bind(section, "Zombie toughness x", 1f, new ConfigDescription(
                 "On top of the health per round (150 at round 1, +100 a round to 9, then 10% more each round).", new AcceptableValueRange<float>(0.1f, 5f)));
             // User, 2026-11-15: "by round 4 or 5 zombies should be moving a bit quicker": 3 slow rounds (was 5) and
@@ -106,8 +139,20 @@ namespace KennerZombies
             // the old ones (round 5 now ~1.7x round 1's walk, round 10 ~3.5x)
             WaddleRounds = config.Bind(section, "Slow walker rounds", 3, new ConfigDescription(
                 "Rounds of nothing but slow walkers before they start speeding up.", new AcceptableValueRange<int>(1, 30)));
-            SpeedUp = config.Bind(section, "Speed-up each round", 0.035f, new ConfigDescription(
+            // User, 2026-12-12: "lower round zombies could be a bit faster": walkers 0.131 -> 0.17 and +0.029 a round
+            // (was 0.035), so round 10 is where it was (0.376) and only the early rounds quicken; a value still at the
+            // old default moves to the new one (both are moved below, after WalkSpeed)
+            SpeedUp = config.Bind(section, "Speed-up each round", 0.029f, new ConfigDescription(
                 "How much faster (0-1 of EFT's walk) zombies get each round after the waddle.", new AcceptableValueRange<float>(0f, 0.2f)));
+            // User, 2026-12-13: "im on round 11 and it barely feels like im being chased": every zombie of a round walked
+            // at the one pace (round 11: 1.4 m/s) till the sprinters at 18. The original rolls each zombie's speed
+            SpeedMix = config.Bind(section, "Original speed mix", true,
+                "Each zombie's speed rolled as in the original: walkers, runners and (from about round 9) sprinters, with more " +
+                "runners and sprinters every round (round 5 about half run, round 11 three quarters run and a quarter sprint, " +
+                "round 18 on all sprint). Off: every zombie of a round at the same pace, sprinters only from 'Sprinters from round'.");
+            SpeedMixPerRound = config.Bind(section, "Speed mix per round", 4f, new ConfigDescription(
+                "With the original speed mix: how fast the mix moves on each round (the original's 4; lower keeps walkers longer).",
+                new AcceptableValueRange<float>(1f, 10f)));
             SprintersFrom = config.Bind(section, "Sprinters from round", 18, new ConfigDescription(
                 "The round some zombies start sprinting (the later rounds).", new AcceptableValueRange<int>(2, 60)));
             // The original: the round's last zombie runs for you (user, 2026-11-26: "does the last zombie in round 9 not sprint?")
@@ -120,8 +165,12 @@ namespace KennerZombies
             TearSwing = config.Bind(section, "Zombies swing at boards", true, "A zombie at a barricade swings its arms (EFT's infected attack) and the board comes off on the hit.");
             VaultAnim = config.Bind(section, "Zombies use the vault animation", true,
                 "Climbing in over a barricade plays EFT's own vault animation on the body (off: the body just follows the path).");
-            WalkSpeed = config.Bind(section, "Walker speed", 0.131f, new ConfigDescription(
+            WalkSpeed = config.Bind(section, "Walker speed", 0.17f, new ConfigDescription(
                 "How fast the slowest zombies walk (0-1 of EFT's walk); joggers and runners come in with the rounds.", new AcceptableValueRange<float>(0.05f, 1f)));
+            if (Mathf.Abs(WalkSpeed.Value - 0.131f) < 0.0005f)
+                WalkSpeed.Value = 0.17f;
+            if (Mathf.Abs(SpeedUp.Value - 0.035f) < 0.0005f)
+                SpeedUp.Value = 0.029f;
         }
 
         /// <summary>A new match: round 1 starts a moment after the players are in.</summary>
@@ -134,9 +183,18 @@ namespace KennerZombies
             // A zone picked in F8 wins over where the spawn stands
             foreach (MapEditor.Entry e in spawns.Where(e => e.Zone > 0))
                 SpawnZones[MapEditor.Pos(e)] = e.Zone;
+            AppearSpawns.Clear();
+            InsideSpawns.Clear();
+            foreach (MapEditor.Entry e in spawns)
+            {
+                if (e.Appears)
+                    AppearSpawns.Add(MapEditor.Pos(e));
+                if (e.Inside)
+                    InsideSpawns.Add(MapEditor.Pos(e));
+            }
             Round = 0;
             _roundStartsAt = Time.time + FirstRoundAfter;
-            ZombiesPlugin.Log.LogInfo($"Zombies rounds: {_spawners.Count} zombie spawns, round 1 in {FirstRoundAfter:0} s");
+            ZombiesPlugin.Log.LogInfo($"Zombies rounds: {_spawners.Count} zombie spawns ({InsideSpawns.Count} inside, {AppearSpawns.Count} appear without rising), round 1 in {FirstRoundAfter:0} s");
         }
 
         public static void Clear()
@@ -144,9 +202,11 @@ namespace KennerZombies
             foreach (BotOwner z in Alive.Keys.ToList())
                 Despawn(z);
             Alive.Clear();
+            LeftSince.Clear();
             ZombiesOnlyOurs.Reset();
             ZombiesZombieVox.Reset();
             FeedRoute.Clear();
+            FeedRecheck.Clear();
             ZombiesTrails.Clear();
             ClimbFree.Clear();
             GroundDrop.Clear();
@@ -161,6 +221,10 @@ namespace KennerZombies
             NextThrowAt.Clear();
             Pace.Clear();
             ZombiesCrawlers.Clear();
+            ZombiesDogs.Clear();
+            ZombiesNova.Clear();
+            _novaInFlight = 0;
+            _dogRound = false;
             Rising.Clear();
             Busy.Clear();
             HeldUntil.Clear();
@@ -171,14 +235,19 @@ namespace KennerZombies
             LoggedWeapons.Clear();
             Progress.Clear();
             Unsticks.Clear();
+            StuckSpots.Clear();
+            OutsideWalks.Clear();
             NextReroute.Clear();
             Tried.Clear();
             LastPathComplete.Clear();
             SpawnLeads.Clear();
             NoPathLogged.Clear();
+            ObstacleTops.Clear();
             ZombiesHealth.Clear();
             ZombiesWidow.Clear();
             LastGoal.Clear();
+            DogVia.Clear();
+            NextRouteOver.Clear();
             LockedOn.Clear();
             LastKind.Clear();
             StoodInReach.Clear();
@@ -186,8 +255,10 @@ namespace KennerZombies
             Crawls.Clear();
             ClimbedIn.Clear();
             Round = 0;
-            _toSpawn = _spawnedThisRound = _inFlight = 0;
+            _toSpawn = _spawnedThisRound = _inFlight = _dogBalls = 0;
             PendingTo.Clear();
+            FromInside.Clear();
+            _pendingInside = 0;
             HiddenSince.Clear();
             _leftFromHost = _leftSent = -1;
             _roundStartsAt = -1f;
@@ -205,21 +276,45 @@ namespace KennerZombies
         }
 
         // The original's spawn pace: slow at first, 5% quicker each round, at least 0.08 s
-        private static float SpawnDelay => Mathf.Max(0.08f, (FirstSpawnDelay?.Value ?? 2f) * Mathf.Pow(0.95f, Hard(Round) - 1));
+        private static float SpawnDelay => Mathf.Max(0.08f, (FirstSpawnDelay?.Value ?? 1.4f) * Mathf.Pow(0.95f, Hard(Round) - 1));
 
         // A new zombie's pace: every zombie waddles for the first rounds, then they all get a little faster each round,
         // close together (a narrow spread, no sudden runners mixed in); some sprint only from late rounds
+        private static ConfigEntry<bool> SpeedMix;
+        private static ConfigEntry<float> SpeedMixPerRound;
+
         private static float PickPace()
         {
+            // The exfil swarm: a mix, not every one a sprinter (user, 2026-12-13: "exfil zombies are a bit too quick like
+            // waytoo quick we should have different speed zombies for it too"): a quarter sprint, near half run, the rest
+            // at the round's own pace
             if (ZombiesExfil.Swarming && ZombiesExfil.SwarmSprint)
-                return 1.4f;
-            float walk = WalkSpeed?.Value ?? 0.1f;
+            {
+                float roll = UnityEngine.Random.value;
+                if (roll < 0.25f)
+                    return 1.4f;
+                if (roll < 0.7f)
+                    return UnityEngine.Random.Range(0.7f, 0.95f);
+            }
+            float walk = WalkSpeed?.Value ?? 0.17f;
             int waddle = WaddleRounds?.Value ?? 3;
-            int r = Hard(Round); // held at "Hardest round"
+            int r = Quick(Round); // held at "Speed stops at round"
             float spread = UnityEngine.Random.Range(0.93f, 1.07f);
             if (r <= waddle)
                 return walk * spread;
-            float pace = Mathf.Min(1f, (walk + (r - waddle) * (SpeedUp?.Value ?? 0.035f)) * spread);
+            float pace = Mathf.Min(1f, (walk + (r - waddle) * (SpeedUp?.Value ?? 0.029f)) * spread);
+            // The original (BO3's set_zombie_run_cycle): a roll from the round's speed to 35 over it; up to 35 walks, up to
+            // 70 runs, over that sprints. The walkers keep the round's walking pace (at most a fast walk).
+            if (SpeedMix?.Value ?? true)
+            {
+                float speed = r * (SpeedMixPerRound?.Value ?? 4f);
+                float roll = UnityEngine.Random.Range(speed, speed + 35f);
+                if (roll > 70f)
+                    return 1.4f;
+                if (roll > 35f)
+                    return UnityEngine.Random.Range(0.8f, 0.95f);
+                return Mathf.Min(pace, 0.5f);
+            }
             if (r >= (SprintersFrom?.Value ?? 18) && UnityEngine.Random.value < Mathf.Min(0.5f, 0.15f + (r - (SprintersFrom?.Value ?? 18)) * 0.03f))
                 return 1.4f;
             return pace;
@@ -230,7 +325,7 @@ namespace KennerZombies
         {
             if (z == null)
                 return;
-            float crawl = (WalkSpeed?.Value ?? 0.131f) * ZombiesCrawlers.SpeedOfWalker;
+            float crawl = (WalkSpeed?.Value ?? 0.17f) * ZombiesCrawlers.SpeedOfWalker;
             Pace[z] = Pace.TryGetValue(z, out float now) ? Mathf.Min(Mathf.Min(1f, now), crawl) : crawl;
         }
 
@@ -579,15 +674,19 @@ namespace KennerZombies
         {
             if (Enabled?.Value != true || !ZombiesMatch.Active || !ZombiesPlugin.RaidStarted || !IsHost() || ZombiesPause.Paused || ZombiesGameOver.Active)
                 return;
+            // Garbage per part (frame report only)
+            ZombiesProfile.ProbeStart();
             // The zombies-left count to the team (from here, not the HUD: a Fika headless draws nothing)
             SendLeft();
             // The Turned zombie's swings and its end (the host's, a headless's too)
             ZombiesAltAmmo.Tick();
+            ZombiesProfile.Probe("Rounds: left, Turned");
             if (Time.time >= _nextStrayCheck)
             {
                 _nextStrayCheck = Time.time + 1f;
                 RemoveStrays();
             }
+            ZombiesProfile.Probe("Rounds: strays");
             // Round 1 counts down from the moment the player has the pistol (the original: 10 s after you're in)
             if (Round == 0 && !ZombiesMatch.LoadedIn)
                 _roundStartsAt = Time.time + FirstRoundAfter;
@@ -603,11 +702,15 @@ namespace KennerZombies
                 _nextCheck = Time.time + 0.5f;
                 CheckZombies();
             }
+            ZombiesProfile.Probe("Rounds: check");
             // The original hunting: trails recorded every frame, and the ones in with the players looked at a few a frame
             // (each about every 0.15 s) instead of all together every 0.5 s
             ZombiesTrails.Record(_players);
+            ZombiesProfile.Probe("Rounds: trails");
             DriveCrawlers();
+            ZombiesProfile.Probe("Rounds: crawlers");
             HuntSome();
+            ZombiesProfile.Probe("Rounds: hunt");
             // The exfil swarm (lever pulled until the exfil closes): they never stop coming, quicker and more at once,
             // and the round can't end meanwhile
             bool swarm = ZombiesExfil.Swarming;
@@ -620,14 +723,30 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogInfo("Zombies rounds: exfil swarm: every window's boards torn off");
             }
             _wasSwarm = swarm;
-            int cap = swarm ? ZombiesExfil.SwarmMax : MaxAlive.Value;
+            bool dogs = _dogRound && !swarm;
+            int cap = swarm ? ZombiesExfil.SwarmMax : dogs ? Math.Min(MaxAlive.Value, ZombiesDogs.AliveCap(ZombiesTeam.List().Count)) : MaxAlive.Value;
             if ((swarm || _spawnedThisRound + _inFlight < _toSpawn) && Alive.Count + _inFlight < cap && Time.time >= _nextSpawn)
             {
-                _nextSpawn = Time.time + SpawnDelay * (swarm ? ZombiesExfil.SwarmDelay : 1f);
-                SpawnOne();
+                // A dog round: the original's wait between dogs (shorter each dog round, and as the round goes on)
+                _nextSpawn = Time.time + (dogs ? ZombiesDogs.SpawnWait(Round, _spawnedThisRound, _toSpawn) : SpawnDelay * (swarm ? ZombiesExfil.SwarmDelay : 1f));
+                if (dogs)
+                    SpawnDog();
+                // Dogs among zombies (user, 2026-12-09; off by default since 2026-12-12), at most the dog round's cap at once
+                else if (!swarm && ZombiesDogs.Mixed(Round) && UnityEngine.Random.value < ZombiesDogs.MixChance
+                         && Alive.Keys.Count(ZombiesDogs.Is) + _dogBalls < ZombiesDogs.AliveCap(ZombiesTeam.List().Count))
+                    SpawnDog();
+                // Nova 6 crawlers among the zombies from the round the power went on (Kino), in the round's count and the
+                // alive cap, at most a third of the cap at once; no spot near the players: a zombie comes instead
+                else if (!swarm && ZombiesNova.Due && UnityEngine.Random.value < ZombiesNova.Share
+                         && Alive.Keys.Count(ZombiesNova.Is) + _novaInFlight < ZombiesNova.AliveCap(cap) && SpawnNova())
+                {
+                }
+                else
+                    SpawnOne();
             }
+            ZombiesProfile.Probe("Rounds: spawn");
             // The last one of the round sprints (the original), unless it's a crawler (the crawler trick stays)
-            if (!swarm && _spawnedThisRound >= _toSpawn && _inFlight == 0 && Alive.Count == 1 && Hard(Round) >= (LastSprintsFrom?.Value ?? 4))
+            if (!swarm && !_dogRound && _spawnedThisRound >= _toSpawn && _inFlight == 0 && Alive.Count == 1 && Hard(Round) >= (LastSprintsFrom?.Value ?? 4))
             {
                 BotOwner last = Alive.Keys.First();
                 if (last != null && !ZombiesCrawlers.Is(last.GetPlayer) && Pace.TryGetValue(last, out float lastPace) && lastPace <= 1f)
@@ -666,9 +785,22 @@ namespace KennerZombies
             if (!swarm && _spawnedThisRound >= _toSpawn && _inFlight == 0 && Alive.Count == 0)
             {
                 ZombiesPlugin.Log.LogInfo($"Zombies rounds: round {Round} done");
+                // A hellhound round: the last dog killed always drops a Max Ammo (the original's full_ammo), where it died
+                if (_dogRound)
+                {
+                    Vector3 at = ZombiesDogs.LastDeath;
+                    if (at == Vector3.zero)
+                        at = _players.FirstOrDefault(p => p != null)?.Transform.position ?? Vector3.zero;
+                    if (at != Vector3.zero)
+                    {
+                        ZombiesPowerUps.Drop(ZombiesPowerUps.Kind.MaxAmmo, at + Vector3.up * 0.1f);
+                        ZombiesPlugin.Log.LogInfo($"Zombies rounds: the last hellhound's Max Ammo at {at}");
+                    }
+                }
                 // The original: the round end music plays out, then the next round starts as it ends
                 // The original: the round end music plays out, then a short quiet, then the next round (user 2026-11-09: a longer pause)
-                _roundStartsAt = Time.time + ZombiesRoundFx.RoundEnded() + (RoundGap?.Value ?? 3f);
+                // (RoundEnded counts the pause in: added again here, the number went up after the music, 2026-12-08)
+                _roundStartsAt = Time.time + ZombiesRoundFx.RoundEnded();
                 // The others' counters flash and their round end music plays too (they only heard round starts)
                 ZombiesNet.RoundEnd(Round);
             }
@@ -738,16 +870,19 @@ namespace KennerZombies
         {
             Round++;
             int players = Math.Max(1, ZombiesTeam.List().Count);
-            _toSpawn = ZombiesInRound(Hard(Round), players);
+            // A hellhound round: only dogs, the original's few (players x 6, from the third dog round x 8)
+            _dogRound = ZombiesDogs.IsDogRound(Round);
+            _toSpawn = _dogRound ? ZombiesDogs.Count(Round, players) : ZombiesInRound(Hard(Round), players);
             _spawnedThisRound = 0;
             _roundStartsAt = -1f;
             // No zombies until the round-start music is done, plus a short grace (user 2026-11-09)
-            _nextSpawn = Time.time + ZombiesRoundFx.StartLength + (SpawnGrace?.Value ?? 1.5f);
+            // A dog round's first lightning ball comes right as the announcer finishes (no grace after)
+            _nextSpawn = Time.time + ZombiesRoundFx.StartLength + (_dogRound ? 0f : SpawnGrace?.Value ?? 1.5f);
             ZombiesBarricade.NewRound();
             NewRoundHere();
             ZombiesNet.Round(Round);
             ZombiesRoundFx.RoundStarted(Round);
-            ZombiesPlugin.Log.LogInfo($"Zombies rounds: round {Round}, {_toSpawn} zombies ({players} player{(players == 1 ? "" : "s")})");
+            ZombiesPlugin.Log.LogInfo($"Zombies rounds: round {Round}, {_toSpawn} {(_dogRound ? "hellhounds" : "zombies")} ({players} player{(players == 1 ? "" : "s")})");
             TopUpProfiles(_toSpawn);
         }
 
@@ -831,26 +966,124 @@ namespace KennerZombies
             return Singleton<IBotGame>.Instantiated && Singleton<IBotGame>.Instance.BotsController?.BotSpawner != null;
         }
 
+        // A hellhound round's next dog (the original's dog_spawn_factory_logic): for the player the fewest dogs hunt (in
+        // turn), at a dog spot 10-25 m from them in an open zone, never at a barricade; it runs in at once
+        private static void SpawnDog()
+        {
+            var players = ZombiesTeam.List().Where(p => p != null && p.HealthController.IsAlive).ToList();
+            if (players.Count == 0)
+                return;
+            Player who = players[_playerTurn++ % players.Count];
+            Vector3? at = ZombiesDogs.Spot(who.Transform.position, players);
+            if (!at.HasValue)
+            {
+                ZombiesDebug.Log($"dog spawn: no spot near {who.Transform.position} (tried again next time)");
+                return;
+            }
+            Vector3 look = who.Transform.position - at.Value;
+            look.y = 0f;
+            ZombiesDebug.Log($"dog spawn at {at.Value} ({Vector3.Distance(at.Value, who.Transform.position):0} m from its player)");
+            // The original: the ball of lightning first, the dog drops out of it (EFT's own spawn takes a moment more)
+            ZombiesDogs.Warn(at.Value);
+            ZombiesPlugin.Instance.StartCoroutine(DogAfterBall(at.Value, look.sqrMagnitude > 0.01f ? Quaternion.LookRotation(look) : Quaternion.identity));
+        }
+
+        private static System.Collections.IEnumerator DogAfterBall(Vector3 at, Quaternion facing)
+        {
+            // Held as on its way meanwhile (the round's count and the alive cap see it)
+            _inFlight++;
+            _dogBalls++;
+            yield return new WaitForSeconds(Mathf.Max(0f, ZombiesDogs.BallSeconds - 0.6f));
+            _inFlight = Mathf.Max(0, _inFlight - 1);
+            _dogBalls = Mathf.Max(0, _dogBalls - 1);
+            if (ZombiesMatch.Active && (_dogRound || ZombiesDogs.Mixed(Round)))
+                Spawn(at, facing, null, true);
+        }
+
+        // Nova 6 crawlers on their way (the bot not made yet): under the crawlers' own cap
+        private static int _novaInFlight;
+
+        // A Nova 6 crawler (ZombiesNova): out of a broken ceiling near the players, down the wall or dropping from the hole
+        private static bool SpawnNova()
+        {
+            var players = ZombiesTeam.List().Where(p => p != null && p.HealthController.IsAlive).ToList();
+            ZombiesNova.Drop drop = ZombiesNova.Pick(players);
+            if (drop == null)
+                return false;
+            ZombiesDebug.Log($"crawler spawn: {(drop.Wall ? "down the wall" : "out of the ceiling")} from {drop.From} to {drop.Floor}");
+            Spawn(drop.Floor, drop.Facing, null, false, drop);
+            return true;
+        }
+
+        // A crawler held at its floor spot while it comes in (its model down the wall or out of the hole): no hunting,
+        // tearing or slapping till it's down
+        private static System.Collections.IEnumerator HoldForNova(BotOwner z, Vector3 spot, float seconds)
+        {
+            Player body = z?.GetPlayer;
+            if (body == null)
+                yield break;
+            Rising.Add(z);
+            for (float t = 0f; t < seconds; t += Time.deltaTime)
+            {
+                if (body == null || !body.HealthController.IsAlive)
+                    break;
+                if ((body.Transform.position - spot).sqrMagnitude > 0.04f)
+                    body.Teleport(spot, false);
+                yield return null;
+            }
+            Rising.Remove(z);
+        }
+
         private static void SpawnOne()
         {
             var players = ZombiesTeam.List().Where(p => p != null && p.HealthController.IsAlive).ToList();
             var open = _spawners.Where(s => ZombiesZones.IsOpen(SpawnZone(s.position))).ToList();
             if (players.Count == 0 || open.Count == 0)
                 return;
+            // The original's active zones (user, 2026-12-12: "a player running across the map then waiting for zombies
+            // for ages and then going back to find barriers all ripped off with no zombies to account for it"): only the
+            // spawns of the zones players are in and the open zones touching them; none there: the old rule below
+            HashSet<int> active = ZombiesZones.Active(players.Select(p => p.Transform.position));
+            if (active.Count > 0)
+            {
+                var inPlay = open.Where(s => active.Contains(SpawnZone(s.position))).ToList();
+                if (inPlay.Count > 0)
+                    open = inPlay;
+            }
             // No zones on the map: only spawns whose way in leads to a player on foot (a window into a room still shut
             // behind a door or debris doesn't feed yet); none at all (a navmesh gap) and every open one is used
-            var leading = open.Where(s => Leads(s.position, players)).ToList();
+            // Near the players first (user, 2026-12-08: zombies left behind in the rooms players ran from have to catch
+            // up): only the open spawns within SpawnerRange of a player, when there are any
+            var close = open.Where(s => players.Any(p => Vector3.Distance(p.Transform.position, s.position) < SpawnerRange)).ToList();
+            if (close.Count > 0)
+                open = close;
+            // With zones: a spawn in a zone next to the players' only feeds while its zombies can walk to a player (user,
+            // 2026-12-13: "i was in the closed off dressing room - door to stage was closed but zombies were still
+            // spawning on stage despite there being no direct way to me"); the players' own zones always do
+            var own = new HashSet<int>(players.Select(p => ZombiesZones.ZoneAt(p.Transform.position)));
+            var leading = open.Where(s => ZombiesZones.Any && own.Contains(SpawnZone(s.position)) || Leads(s.position, players, ZombiesZones.Any)).ToList();
             if (leading.Count > 0)
                 open = leading;
+            // A spawn whose zombie appears in the open (no rise, no barricade to come in by) is only used out of every
+            // player's sight: BO3 hides those spots, but a ported one can sit in plain view (Kino's VIP spawn next to Mule
+            // Kick, user 2026-12-08: "zombies teleport in the corner"). All of them seen: the others only
+            var hidden = open.Where(s => !PopsInView(s.position, players)).ToList();
+            if (hidden.Count > 0)
+                open = hidden;
             // Shared out between the players: each in turn gets one
             Player who = players[_playerTurn++ % players.Count];
             // Spread over the windows (the original: every open barricade gets worked, solo too): the open window with the fewest
             // zombies on their way to it (ties: the one nearest the player whose turn it is), then one of its own spawns.
             // Spawns that feed no window (inside ones) count as a "window" of their own.
-            var byWindow = open.GroupBy(s => FeedFor(s.position, FeedReach)).ToList();
+            // The inside spawns' count is their zombies of the last InsideFresh seconds (it was always 0, so they won every
+            // tie: user, 2026-12-13, "in the theatre the majority of zombies seem to come from the middle area rather than
+            // equally from surrounding barriers", and the two stage-front barriers never used). Ties: any of them, not the
+            // nearest (the nearest window took every tie).
+            int inside = HeadedInside();
+            var byWindow = open.GroupBy(s => WayIn(s.position, FeedReach)).ToList();
             var pick = byWindow
-                .OrderBy(g => g.Key == null ? 0 : HeadedTo(g.Key))
-                .ThenBy(g => g.Min(s => Vector3.Distance(s.position, who.Transform.position)))
+                .OrderBy(g => g.Key == null ? inside : HeadedTo(g.Key))
+                .ThenBy(g => UnityEngine.Random.value)
                 .First();
             // The exfil swarm floods the hold area: the ways in nearest it take them (the two nearest, in turn), not a
             // spread over every window (user, 2026-11-10)
@@ -863,8 +1096,8 @@ namespace KennerZombies
             }
             var spots = pick.OrderBy(s => Vector3.Distance(s.position, who.Transform.position)).Take(3).ToList();
             var at = spots[UnityEngine.Random.Range(0, spots.Count)];
-            ZombiesDebug.Log($"spawn: barricade {(pick.Key != null ? pick.Key.Entry.ToString() : "none")} ({(pick.Key != null ? HeadedTo(pick.Key) : 0)} already on their way, {byWindow.Count} ways in open)");
-            Spawn(at.position, at.rotation, pick.Key);
+            ZombiesDebug.Log($"spawn: barricade {(pick.Key != null ? pick.Key.Entry.ToString() : "none")} ({(pick.Key != null ? HeadedTo(pick.Key) : inside)} already on their way, {byWindow.Count} ways in open)");
+            Spawn(at.position, at.rotation, pick.Key, fromInside: pick.Key == null);
         }
 
         // How many zombies alive outside are headed for this barricade (not climbed in yet)
@@ -875,6 +1108,19 @@ namespace KennerZombies
 
         // Spawns asked for and not here yet, by the barricade they'll feed
         private static readonly Dictionary<ZombiesBarricade, int> PendingTo = new Dictionary<ZombiesBarricade, int>();
+
+        // Zombies from inside spawns (no barricade), counted for the spread like a window's queue while they're new:
+        // about the time a window's zombie takes to walk up and climb in
+        private const float InsideFresh = 15f;
+        private static readonly HashSet<BotOwner> FromInside = new HashSet<BotOwner>();
+        private static int _pendingInside;
+
+        private static int HeadedInside()
+        {
+            float now = Time.time;
+            FromInside.RemoveWhere(z => z == null || !Alive.ContainsKey(z) || !SpawnedAt.TryGetValue(z, out float t) || now - t > InsideFresh);
+            return FromInside.Count + _pendingInside;
+        }
 
         // Its place in the queue outside its barricade: the first three side by side at the boards, the rest in rows
         // behind them; the queue moves up as zombies climb in
@@ -919,20 +1165,57 @@ namespace KennerZombies
 
         // A barricade higher or lower than FeedHeight still takes a spawn whose zombies can walk to its outside (a ramp
         // up to an upstairs window: zm_stronghold #8, 2026-11-08); worked out once per spawn and barricade
-        private static readonly Dictionary<(Vector3, int), bool> FeedRoute = new Dictionary<(Vector3, int), bool>();
+        private static readonly Dictionary<(Vector3, int), bool?> FeedRoute = new Dictionary<(Vector3, int), bool?>();
+        private static readonly Dictionary<(Vector3, int), float> FeedRecheck = new Dictionary<(Vector3, int), float>();
 
+        // A spawn that pops a zombie into the open (appears without rising and has no barricade) while a player is close or
+        // has a line of sight to it (chest height both ends)
+        private const float PopNear = 8f, PopSight = 60f;
+
+        private static bool PopsInView(Vector3 spawn, List<Player> players)
+        {
+            if (!AppearSpawns.Contains(spawn) || WayIn(spawn, FeedReach) != null)
+                return false;
+            foreach (Player p in players)
+            {
+                float d = Vector3.Distance(p.Transform.position, spawn);
+                if (d < PopNear || (d < PopSight && Sees(p.Transform.position, spawn)))
+                    return true;
+            }
+            return false;
+        }
+
+        // A spawn's way in: none for an inside spawn (it hunts at once), else the barricade facing it
+        private static ZombiesBarricade WayIn(Vector3 spawn, float reach) => InsideSpawns.Contains(spawn) ? null : FeedFor(spawn, reach);
+
+        // The nearest barricade facing the spawn, unless the navmesh shows its outside can't be walked to from the spawn
+        // (Kino 2026-12-11: the crem room 1 spawn took the foyer window 7 m off in a walled-off pocket and stood there,
+        // past its own crem window 8 m off). None facing: the nearest one its zombies can walk to the outside of, even
+        // with the spawn behind its line (Kino's alley spawn beside barricade_alleyway2 hunted at once, never using it).
         private static ZombiesBarricade FeedFor(Vector3 spawn, float reach) =>
-            ZombiesBarricade.Nearest(spawn, reach, b => Vector3.Dot(spawn - b.transform.position, b.transform.forward) > 0f
-                                                       && (Mathf.Abs(spawn.y - b.transform.position.y) <= FeedHeight || WalksTo(spawn, b)));
+            ZombiesBarricade.Nearest(spawn, reach, b => Vector3.Distance(b.transform.position, spawn) <= reach
+                                                       && Vector3.Dot(spawn - b.transform.position, b.transform.forward) > 0f
+                                                       && (Mathf.Abs(spawn.y - b.transform.position.y) <= FeedHeight ? Route(spawn, b) != false : WalksTo(spawn, b)))
+            ?? ZombiesBarricade.Nearest(spawn, reach, b => Vector3.Distance(b.transform.position, spawn) <= reach && WalksTo(spawn, b));
 
-        private static bool WalksTo(Vector3 spawn, ZombiesBarricade b)
+        private static bool WalksTo(Vector3 spawn, ZombiesBarricade b) => Route(spawn, b) == true;
+
+        // Can a zombie from the spawn walk to 1.2 m outside the barricade? null when either end is off the navmesh (no
+        // say either way); worked out once per spawn and barricade, a "can't walk" again every 20 s
+        private static bool? Route(Vector3 spawn, ZombiesBarricade b)
         {
             var key = (spawn, b.GetInstanceID());
-            if (FeedRoute.TryGetValue(key, out bool ok))
+            if (FeedRoute.TryGetValue(key, out bool? ok) && (ok != false || Time.time < FeedRecheck[key]))
                 return ok;
-            ok = Reaches(spawn, b.transform.position + b.transform.forward * 1.2f);
+            bool? was = FeedRoute.TryGetValue(key, out bool? w) ? w : (bool?)true;
+            Vector3 outside = b.transform.position + b.transform.forward * 1.2f;
+            ok = UnityEngine.AI.NavMesh.SamplePosition(spawn, out _, 3f, UnityEngine.AI.NavMesh.AllAreas)
+                 && UnityEngine.AI.NavMesh.SamplePosition(outside, out _, 2f, UnityEngine.AI.NavMesh.AllAreas)
+                ? Reaches(spawn, outside) : (bool?)null;
             FeedRoute[key] = ok;
-            ZombiesPlugin.Log.LogInfo($"Zombies rounds: spawn at {spawn} {(ok ? "walks" : "can't walk")} to barricade {b.Entry} ({b.transform.position.y - spawn.y:+0.0;-0.0} m up/down)");
+            FeedRecheck[key] = Time.time + 20f; // a "can't walk" is looked at again: a door shut at the start may have cut it
+            if (ok != was)
+                ZombiesDebug.Log($"spawn at {spawn} {(ok == null ? "has no navmesh to judge" : ok == true ? "walks" : "can't walk")} to barricade {b.Entry} ({Vector3.Distance(spawn, b.transform.position):0.0} m, {b.transform.position.y - spawn.y:+0.0;-0.0} m up/down)");
             return ok;
         }
 
@@ -940,14 +1223,14 @@ namespace KennerZombies
 
         // A spawn leads to a player: from just inside its window (or the spawn itself, with none), a walkable route on
         // the navmesh as it stands now (shut doors and debris cut out of it) to any player. Checked every 3 s at most.
-        // A map with zones is gated by them instead.
-        private static bool Leads(Vector3 spawn, List<Player> players)
+        // A map with zones is gated by them instead, except a spawn in a zone next to the players' (neighbour).
+        private static bool Leads(Vector3 spawn, List<Player> players, bool neighbour = false)
         {
-            if (ZombiesZones.Any)
+            if (ZombiesZones.Any && !neighbour)
                 return true;
             if (SpawnLeads.TryGetValue(spawn, out var known) && Time.time < known.until)
                 return known.ok;
-            ZombiesBarricade feeds = FeedFor(spawn, FeedReach);
+            ZombiesBarricade feeds = WayIn(spawn, FeedReach);
             Vector3 from = feeds != null ? feeds.transform.position - feeds.transform.forward * 1.5f : spawn;
             // On foot: not over a ledge (they're shortcuts down for zombies already in, not a way in)
             bool ok = players.Any(p => Reaches(from, p.Transform.position, noLedges: true));
@@ -968,7 +1251,7 @@ namespace KennerZombies
             int zone = ZombiesZones.ZoneAt(spawn);
             if (zone == 0)
             {
-                ZombiesBarricade feeds = FeedFor(spawn, 15f);
+                ZombiesBarricade feeds = WayIn(spawn, 15f);
                 if (feeds != null)
                     zone = feeds.Zone > 0 ? feeds.Zone : ZombiesZones.ZoneAt(feeds.transform.position - feeds.transform.forward * 1.5f);
             }
@@ -979,13 +1262,46 @@ namespace KennerZombies
 
         private static BotZone _zone;
 
-        private static async void Spawn(Vector3 position, Quaternion rotation, ZombiesBarricade target)
+        // The navmesh point nearest a spawn marker (within 1.5 m), else the marker itself
+        private static Vector3 StandSpot(Vector3 marker) =>
+            UnityEngine.AI.NavMesh.SamplePosition(marker + Vector3.up * 0.3f, out UnityEngine.AI.NavMeshHit hit, 1.5f, UnityEngine.AI.NavMesh.AllAreas)
+                ? hit.position : marker;
+
+        // A new zombie carried far above its spawn in its first seconds (the game's rescue for a body inside geometry
+        // puts it on the highest surface over it) goes back to its spawn
+        private const float KeepDownSeconds = 6f, KeepDownRise = 3f;
+
+        private static System.Collections.IEnumerator KeepDown(BotOwner z, Vector3 spot)
+        {
+            float until = Time.time + KeepDownSeconds;
+            bool told = false;
+            while (Time.time < until)
+            {
+                yield return null;
+                Player body = z?.GetPlayer;
+                if (body == null || !body.HealthController.IsAlive)
+                    yield break;
+                if (body.Transform.position.y - spot.y > KeepDownRise)
+                {
+                    if (!told)
+                        ZombiesPlugin.Log.LogInfo($"Zombies rounds: a new zombie was lifted from {spot} to {body.Transform.position}: put back");
+                    told = true;
+                    body.Teleport(spot, false);
+                }
+            }
+        }
+
+        private static async void Spawn(Vector3 position, Quaternion rotation, ZombiesBarricade target, bool dog = false, ZombiesNova.Drop nova = null, bool fromInside = false)
         {
             // On the way until the bot is really here (EFT's spawn calls back later): counted against the round's
             // total and its barricade till then, or 30 s at most (a spawn EFT never finishes)
             _inFlight++;
+            if (nova != null)
+                _novaInFlight++;
             if (target != null)
                 PendingTo[target] = (PendingTo.TryGetValue(target, out int had) ? had : 0) + 1;
+            if (fromInside)
+                _pendingInside++;
             bool released = false;
             void Release()
             {
@@ -993,8 +1309,12 @@ namespace KennerZombies
                     return;
                 released = true;
                 _inFlight = Mathf.Max(0, _inFlight - 1);
+                if (nova != null)
+                    _novaInFlight = Mathf.Max(0, _novaInFlight - 1);
                 if (target != null && PendingTo.TryGetValue(target, out int n))
                     PendingTo[target] = Mathf.Max(0, n - 1);
+                if (fromInside)
+                    _pendingInside = Mathf.Max(0, _pendingInside - 1);
             }
             bool asked = false;
             try
@@ -1033,9 +1353,13 @@ namespace KennerZombies
                     ZombiesPlugin.Log.LogWarning("Zombies rounds: EFT had no unused zombie profile after 6 tries: this spawn is let go (the next one tries again)");
                     return;
                 }
+                // Stood on the navmesh, not the raw marker: a ported BO3 riser spot can sit under a prop or in the floor,
+                // and the game lifted a body stuck in geometry onto the first surface from above (Kino, 2026-12-08: the
+                // theatre's risers ended on its roof at y 23.77, stuck there)
+                Vector3 stand = StandSpot(position);
                 var point = new SpawnPoint
                 {
-                    Id = Guid.NewGuid().ToString(), Name = "zm_spawn", Position = position, Rotation = rotation,
+                    Id = Guid.NewGuid().ToString(), Name = "zm_spawn", Position = stand, Rotation = rotation,
                     Sides = EPlayerSideMask.All, Categories = ESpawnCategoryMask.All, BotZone = zone, DelayToCanSpawnSec = 0f,
                 };
                 ZombiesOnlyOurs.Expect(data);
@@ -1048,17 +1372,46 @@ namespace KennerZombies
                     SpawnedAt[owner] = Time.time;
                     if (ZombiesExfil.Swarming)
                         SwarmSpawned.Add(owner);
-                    Pace[owner] = PickPace();
+                    Pace[owner] = dog ? 1.4f : nova != null ? ZombiesNova.PaceFor(Quick(Round)) : PickPace();
                     // No weapon in sight from the first frame (the original's zombies are empty-handed)
                     HideWeapons(owner);
+                    // It walks through the map's player clips (also done at its first move; this covers every controller type)
+                    ZombiesPlayerClips.ForZombie(owner.GetPlayer);
+                    // A hellhound: in among the players already (no barricade, no rise), its own health, drawn as a dog
+                    if (dog)
+                    {
+                        ClimbedIn.Add(owner);
+                        ZombiesDogs.MadeOnHost(owner.GetPlayer);
+                        ZombiesPlugin.Instance.StartCoroutine(KeepDown(owner, stand));
+                        _spawnedThisRound++;
+                        ZombiesDebug.Log($"hellhound spawned at {position} ({Alive.Count} alive, {_spawnedThisRound}/{_toSpawn})");
+                        return;
+                    }
+                    // A Nova 6 crawler: in among the players already (out of the ceiling), held while it comes in
+                    if (nova != null)
+                    {
+                        ClimbedIn.Add(owner);
+                        ZombiesNova.MadeOnHost(owner.GetPlayer, nova);
+                        ZombiesPlugin.Instance.StartCoroutine(HoldForNova(owner, stand, nova.Seconds));
+                        ZombiesPlugin.Instance.StartCoroutine(KeepDown(owner, stand));
+                        _spawnedThisRound++;
+                        ZombiesDebug.Log($"crawler spawned at {stand} ({Alive.Count} alive, {_spawnedThisRound}/{_toSpawn})");
+                        return;
+                    }
                     // Its way in: the barricade facing its spawn (outside it), or none (it spawned inside: hunts at once)
-                    ZombiesBarricade feeds = FeedFor(position, FeedReach);
+                    ZombiesBarricade feeds = WayIn(position, FeedReach);
                     if (feeds != null)
                         Feeds[owner] = feeds;
                     else
+                    {
                         ClimbedIn.Add(owner);
+                        FromInside.Add(owner);
+                    }
                     ZombiesDebug.Log($"zombie's way in: {(feeds != null ? $"barricade {feeds.Entry} at {feeds.transform.position} ({Vector3.Distance(feeds.transform.position, position):0.0} m)" : "none within " + FeedReach + " m, hunts at once")}");
-                    ZombiesPlugin.Instance.StartCoroutine(Rise(owner, position));
+                    // An "appears" spawn is a hidden spot the zombie walks out of: no rise out of the ground
+                    if (!AppearSpawns.Contains(position))
+                        ZombiesPlugin.Instance.StartCoroutine(Rise(owner, stand));
+                    ZombiesPlugin.Instance.StartCoroutine(KeepDown(owner, stand));
                     _spawnedThisRound++;
                     ZombiesDebug.Log($"zombie spawned at {position} ({Alive.Count} alive, {_spawnedThisRound}/{_toSpawn})");
                 });
@@ -1133,15 +1486,36 @@ namespace KennerZombies
             }
         }
 
+        // Kept and filled again each check, not made new: CheckZombies runs twice a second and its LINQ, lists and
+        // closures were a large part of the match's garbage (EFT holds the collector off in a raid, 2026-12-16)
+        private static readonly List<BotOwner> CheckList = new List<BotOwner>();
+        private static readonly List<Vector3> PlayerSpots = new List<Vector3>();
+        private static HashSet<int> _activeZones;
+
         private static void CheckZombies()
         {
-            var players = ZombiesTeam.List().Where(p => p != null && p.HealthController.IsAlive).ToList();
-            _players = players;
+            List<Player> players = _players;
+            players.Clear();
+            foreach (Player p in ZombiesTeam.List())
+                if (p != null && p.HealthController.IsAlive)
+                    players.Add(p);
+            // The zones in play, once per check (LeftBehindFor worked them out again for every zombie)
+            _activeZones = null;
+            if (ZombiesZones.Any && players.Count > 0)
+            {
+                PlayerSpots.Clear();
+                foreach (Player p in players)
+                    PlayerSpots.Add(p.Transform.position);
+                _activeZones = ZombiesZones.Active(PlayerSpots);
+            }
             HuntQueue.Clear();
             foreach (BotOwner q in Alive.Keys)
                 if (ClimbedIn.Contains(q))
                     HuntQueue.Add(q);
-            foreach (BotOwner z in Alive.Keys.ToList())
+            CheckList.Clear();
+            CheckList.AddRange(Alive.Keys);
+            ZombiesProfile.Probe("Rounds check: lists");
+            foreach (BotOwner z in CheckList)
             {
                 // Dead only by its health (a bot just spawned isn't active yet: that isn't dead). Gone from the world counts too
                 Player body = z == null ? null : z.GetPlayer;
@@ -1153,15 +1527,20 @@ namespace KennerZombies
                     NextHunt.Remove(z);
                     Speed.Remove(z);
                     LockedOn.Remove(z);
+                    Gathering.Remove(z);
                     LastKind.Remove(z);
                     StoodInReach.Remove(z);
+                    LeftSince.Remove(z);
                     ZombiesTrails.Forget(z);
                     continue;
                 }
                 Vector3 at = z.Position;
                 MeasureSpeed(z, at);
                 CapSpeed(z, body);
-                float nearest = players.Count == 0 ? 0f : players.Min(p => Vector3.Distance(p.Transform.position, at));
+                float nearest = players.Count == 0 ? 0f : float.MaxValue;
+                foreach (Player p in players)
+                    nearest = Mathf.Min(nearest, Vector3.Distance(p.Transform.position, at));
+                ZombiesProfile.Probe("Rounds check: speed");
                 // Far from everyone for a while: gone, and back in the count to come again near someone
                 if (nearest > FarDistance)
                 {
@@ -1184,19 +1563,38 @@ namespace KennerZombies
                 if (!ClimbedIn.Contains(z) && !Busy.Contains(z) && !Rising.Contains(z)
                     && SpawnedAt.TryGetValue(z, out float born) && Time.time - born > (OutsideMost?.Value ?? 75f))
                 {
-                    ZombiesPlugin.Log.LogInfo($"[ai] zombie still outside {Time.time - born:0} s after spawning (at {at}, {nearest:0} m from the nearest player): back in the count to come again");
+                    AiLog($"[ai] zombie still outside {Time.time - born:0} s after spawning (at {at}, {nearest:0} m from the nearest player): back in the count to come again");
                     Despawn(z);
                     Alive.Remove(z);
                     SpawnedAt.Remove(z);
+                    OutsideWalks.Remove(z);
+                    _spawnedThisRound--;
+                    continue;
+                }
+                // Left behind (user, 2026-12-08: players sprint from room to room and the zombies in the rooms they left
+                // never catch up): no player within LeftBehindDistance, none in its zone and none sees it, for LeftBehind
+                // seconds: gone, back in the count to spawn again at a way in near the players (BO3 cleans up its far
+                // zombies the same way). Not mid-climb, rising, shocked or gathered at the stage for the teleporter
+                bool leftBehind = LeftBehindFor(z, at, nearest, players);
+                ZombiesProfile.Probe("Rounds check: left behind");
+                if (leftBehind)
+                {
+                    AiLog($"[ai] zombie left behind at {at} (zone {ZombiesZones.ZoneAt(at)}, {nearest:0} m from the nearest player, unseen): back in the count to come again near the players");
+                    Despawn(z);
+                    Alive.Remove(z);
+                    SpawnedAt.Remove(z);
+                    OutsideWalks.Remove(z);
+                    LeftSince.Remove(z);
                     _spawnedThisRound--;
                     continue;
                 }
                 HideWeapons(z);
+                ZombiesProfile.Probe("Rounds check: hide weapons");
                 ZombiesBlockers.Ignore(body);
                 // Busy far longer than any scripted move takes: that move died half way (it would stand there all round)
                 if (Busy.Contains(z) && Busy.For(z) > BusyMost && !ZombiesShock.Stopped(z))
                 {
-                    ZombiesPlugin.Log.LogInfo($"[ai] zombie at {at} busy {Busy.For(z):0} s (its scripted move never finished): freed, hunting again");
+                    AiLog($"[ai] zombie at {at} busy {Busy.For(z):0} s (its scripted move never finished): freed, hunting again");
                     Busy.Remove(z);
                     LastGoal.Remove(z);
                     Progress.Remove(z);
@@ -1205,10 +1603,13 @@ namespace KennerZombies
                 // flag alone isn't enough: a walk that ends clears it
                 if (Rising.Contains(z) || Busy.Contains(z) || ZombiesShock.Stopped(z))
                     continue;
+                ZombiesProfile.Probe("Rounds check: busy");
                 TryBarricade(z);
+                ZombiesProfile.Probe("Rounds check: barricade");
                 // In with the players: HuntSome looks at it (a few a frame); outside: here, every 0.5 s
                 if (!ClimbedIn.Contains(z) || ZombiesTrails.On?.Value == false)
                     Hunt(z, players);
+                ZombiesProfile.Probe("Rounds check: hunt outside");
                 // Held still on purpose (the game over, a pause): not stuck. The game over's held zombies were all
                 // "stuck" and sent back (42 of the 69 stuck lines in the logs)
                 if (ZombiesGameOver.Active || ZombiesGameOver.Falling || ZombiesPause.Paused)
@@ -1216,7 +1617,9 @@ namespace KennerZombies
                     Progress[z] = (at, Time.time);
                     continue;
                 }
-                if (Stuck(z, at, nearest))
+                bool stuck = Stuck(z, at, nearest);
+                ZombiesProfile.Probe("Rounds check: stuck");
+                if (stuck)
                     continue;
             }
         }
@@ -1232,6 +1635,22 @@ namespace KennerZombies
         private static readonly float[] UnstickAt = { 4f, 8f };
         private static readonly Dictionary<BotOwner, (Vector3 at, float since)> Progress = new Dictionary<BotOwner, (Vector3, float)>();
         private static readonly Dictionary<BotOwner, int> Unsticks = new Dictionary<BotOwner, int>();
+        // Where its first walk free started. The walk moves it more than 1 m, which used to start its count again, and its
+        // route led it straight back: one zombie got "try 1" 12 times at one spot in the theatre and held up the round
+        // (user's B1 log, 2026-12-17). Its tries now count on until it is StuckSpotLeft m away from that spot; both
+        // walks done and stuck again: back in the count at once
+        private static readonly Dictionary<BotOwner, Vector3> StuckSpots = new Dictionary<BotOwner, Vector3>();
+        private const float StuckSpotLeft = 4f;
+        // Zombies outside already walked straight to their barricade once (stuck again: rerouted or back in the count)
+        private static readonly HashSet<BotOwner> OutsideWalks = new HashSet<BotOwner>();
+
+        // The "[ai]" lines (stuck, left behind, rerouted, freed) only with "Log the zombies" on (off in release builds):
+        // about 100 lines a match in players' logs otherwise (user's B1 release log, 2026-12-17)
+        private static void AiLog(string text)
+        {
+            if (ZombiesTrace.WatchZombies?.Value == true)
+                ZombiesPlugin.Log.LogInfo(text);
+        }
 
         private static bool Stuck(BotOwner z, Vector3 at, float nearestPlayer)
         {
@@ -1239,10 +1658,14 @@ namespace KennerZombies
             float radius = ClimbedIn.Contains(z) ? StuckMoveInside : StuckMove;
             // Webbed: slow on purpose, not stuck (its count starts again once the web's gone). Turned: waiting for another
             // zombie to come in, never walked to a player or taken off the map
-            if (!Progress.TryGetValue(z, out var p) || Vector3.Distance(p.at, at) > radius || ZombiesWidow.Webbed(z) || ZombiesAltAmmo.IsTurned(z))
+            if (!Progress.TryGetValue(z, out var p) || Vector3.Distance(p.at, at) > radius || ZombiesWidow.Webbed(z) || ZombiesAltAmmo.IsTurned(z) || GatheredNear(z, at))
             {
                 Progress[z] = (at, now);
-                Unsticks.Remove(z);
+                if (!StuckSpots.TryGetValue(z, out Vector3 spot) || Vector3.Distance(spot, at) > StuckSpotLeft)
+                {
+                    Unsticks.Remove(z);
+                    StuckSpots.Remove(z);
+                }
                 return false;
             }
             Feeds.TryGetValue(z, out ZombiesBarricade b);
@@ -1256,9 +1679,27 @@ namespace KennerZombies
             float still = now - p.since;
             if (outside && b != null && still > StuckSeconds)
             {
-                // Its own barricade, always (never another): a straight walk to its place in the queue there
                 Vector3 to = QueueSpot(z, b);
-                ZombiesPlugin.Log.LogInfo($"[ai] zombie stuck {still:0} s outside at {at} (zone {ZombiesZones.ZoneAt(at)}), {Vector3.Distance(at, to):0.0} m from its barricade {b.Entry}: walked there");
+                // Over a drop from it (or under one), or already walked there once: no straight walk gets it in (user's log,
+                // 2026-12-13: 17 "walked there" at (-20.7, 4.3, -22), 5.8 m over barricade 98 at the stage front, its
+                // zombies stood there for good). Another barricade it can walk to; none: back in the count.
+                if (Mathf.Abs(at.y - to.y) > 2f || OutsideWalks.Contains(z))
+                {
+                    OutsideWalks.Remove(z);
+                    if (Reroute(z, at, $"stuck {still:0} s outside, {at.y - to.y:+0.0;-0.0} m from its barricade {b.Entry}"))
+                        return true;
+                    AiLog($"[ai] zombie stuck {still:0} s outside at {at} (zone {ZombiesZones.ZoneAt(at)}), no way to its barricade {b.Entry} or another: back in the count");
+                    Progress.Remove(z);
+                    Unsticks.Remove(z);
+                    StuckSpots.Remove(z);
+                    Despawn(z);
+                    Alive.Remove(z);
+                    _spawnedThisRound--;
+                    return true;
+                }
+                OutsideWalks.Add(z);
+                // Its own barricade (never another): a straight walk to its place in the queue there
+                AiLog($"[ai] zombie stuck {still:0} s outside at {at} (zone {ZombiesZones.ZoneAt(at)}), {Vector3.Distance(at, to):0.0} m from its barricade {b.Entry}: walked there");
                 Progress[z] = (at, now + 20f);
                 ZombiesPlugin.Instance.StartCoroutine(Shamble(z, to));
                 return true;
@@ -1269,27 +1710,33 @@ namespace KennerZombies
                 Progress[z] = (at, now);
                 return false;
             }
-            if (!outside && still <= StuckInsideSeconds)
+            int tries = Unsticks.TryGetValue(z, out int u) ? u : 0;
+            // Both walks done and stuck again near the same spot: no third go
+            bool spent = tries >= UnstickAt.Length && still > UnstickAt[0];
+            if (!outside && still <= StuckInsideSeconds && !spent)
             {
-                int done = Unsticks.TryGetValue(z, out int u) ? u : 0;
+                int done = tries;
                 if (done < UnstickAt.Length && still > UnstickAt[done] && !Busy.Contains(z))
                 {
                     Unsticks[z] = done + 1;
+                    if (!StuckSpots.ContainsKey(z))
+                        StuckSpots[z] = at;
                     Player to = NearestStanding(at);
                     if (to != null)
                     {
-                        ZombiesPlugin.Log.LogInfo($"[ai] zombie stuck {still:0} s inside at {at}, {nearestPlayer:0.0} m from the nearest player: walks itself along the route (try {done + 1})");
+                        AiLog($"[ai] zombie stuck {still:0} s inside at {at}, {nearestPlayer:0.0} m from the nearest player: walks itself along the route (try {done + 1})");
                         ZombiesPlugin.Instance.StartCoroutine(UnstickWalk(z, to));
                         return true;
                     }
                 }
                 return false;
             }
-            if (!outside && still > StuckInsideSeconds)
+            if (!outside && (still > StuckInsideSeconds || spent))
             {
-                ZombiesPlugin.Log.LogInfo($"[ai] zombie stuck {still:0} s inside at {at} (zone {ZombiesZones.ZoneAt(at)}), {nearestPlayer:0.0} m from the nearest player: back in the count");
+                AiLog($"[ai] zombie stuck {still:0} s inside at {at} (zone {ZombiesZones.ZoneAt(at)}), {nearestPlayer:0.0} m from the nearest player{(spent ? ", after both walks" : "")}: back in the count");
                 Progress.Remove(z);
                 Unsticks.Remove(z);
+                StuckSpots.Remove(z);
                 Despawn(z);
                 Alive.Remove(z);
                 _spawnedThisRound--;
@@ -1340,9 +1787,9 @@ namespace KennerZombies
                 GroundDrop[b] = drop;
                 GroundOut[b] = extra;
                 if (found && (drop > 0.3f || extra > 0.01f))
-                    ZombiesPlugin.Log.LogInfo($"[ai] barricade at {b.transform.position}: its outside spot taken down {drop:0.00} m and {extra:0.0} m further out to the ground");
+                    AiLog($"[ai] barricade at {b.transform.position}: its outside spot taken down {drop:0.00} m and {extra:0.0} m further out to the ground");
                 else if (!found)
-                    ZombiesPlugin.Log.LogInfo($"[ai] barricade at {b.transform.position}: no walkable ground found in front of it (outside spot left at the boards' height)");
+                    AiLog($"[ai] barricade at {b.transform.position}: no walkable ground found in front of it (outside spot left at the boards' height)");
             }
             return spot + b.transform.forward * GroundOut[b] - Vector3.up * drop;
         }
@@ -1388,7 +1835,7 @@ namespace KennerZombies
             Feeds[z] = better;
             LastGoal.Remove(z);
             Progress.Remove(z);
-            ZombiesPlugin.Log.LogInfo($"[ai] zombie at {at} (zone {ZombiesZones.ZoneAt(at)}): {why}; new barricade {better.Entry} at {better.transform.position} " +
+            AiLog($"[ai] zombie at {at} (zone {ZombiesZones.ZoneAt(at)}): {why}; new barricade {better.Entry} at {better.transform.position} " +
                                       $"({(current != null ? "was " + current.Entry : "none before")}, {Vector3.Distance(at, better.transform.position):0} m)");
             return true;
         }
@@ -1417,6 +1864,54 @@ namespace KennerZombies
                 if (WallHits[i].collider != null && WallHits[i].collider.GetComponentInParent<Player>() == null)
                     return false;
             return true;
+        }
+
+        private static bool LeftBehindFor(BotOwner z, Vector3 at, float nearest, List<Player> players)
+        {
+            float after = LeftBehind?.Value ?? 6f;
+            // Its zone (outside: the zone of the barricade it's headed for) not active: no player in it or a zone touching
+            // it, so it's out of play much closer than LeftBehindDistance (a window behind a wall, a room the players
+            // ran from); it would only tear boards nobody sees (user, 2026-12-12)
+            float far = LeftBehindDistance;
+            int its = PlayZone(z, at);
+            if (its != 0 && ZombiesZones.Any)
+            {
+                HashSet<int> active = _activeZones ?? ZombiesZones.Active(players.Select(p => p.Transform.position));
+                if (active.Count > 0 && !active.Contains(its))
+                    far = OutOfPlayDistance;
+            }
+            bool left = after > 0f && players.Count > 0 && nearest > far
+                && !Busy.Contains(z) && !Rising.Contains(z) && !ZombiesShock.Stopped(z) && !Gathering.ContainsKey(z)
+                && !(SpawnedAt.TryGetValue(z, out float born) && Time.time - born < LeftBehindAfterSpawn);
+            if (left)
+            {
+                foreach (Player p in players)
+                    if (its != 0 && ZombiesZones.ZoneNear(p.Transform.position) == its || Sees(p.Transform.position, at))
+                    {
+                        left = false;
+                        break;
+                    }
+            }
+            if (!left)
+            {
+                LeftSince.Remove(z);
+                return false;
+            }
+            if (!LeftSince.TryGetValue(z, out float since))
+            {
+                LeftSince[z] = Time.time;
+                return false;
+            }
+            return Time.time - since > after;
+        }
+
+        // The zone a zombie is in play for: in with the players, the zone it stands in; outside, the zone of the
+        // barricade it's headed for (the room it will climb into)
+        private static int PlayZone(BotOwner z, Vector3 at)
+        {
+            if (!ClimbedIn.Contains(z) && Feeds.TryGetValue(z, out ZombiesBarricade b) && b != null)
+                return BarricadeZone(b);
+            return ZombiesZones.ZoneNear(at);
         }
 
         private static bool Sees(Vector3 from, Vector3 to) =>
@@ -1728,7 +2223,7 @@ namespace KennerZombies
                 // Blocked before it got anywhere: no new walk for 5 s (it was restarted every 0.5 s, 270 times)
                 if (why.StartsWith("blocked") && moved < 0.3f)
                     ShambleRest[z] = Time.time + 5f;
-                ZombiesPlugin.Log.LogInfo($"[ai] zombie's {(routed ? $"navmesh-route walk ({stops.Count} legs, reached {leg})" : "straight walk")} to its barricade: {why}, "
+                AiLog($"[ai] zombie's {(routed ? $"navmesh-route walk ({stops.Count} legs, reached {leg})" : "straight walk")} to its barricade: {why}, "
                                           + $"{Vector3.Distance(body.Transform.position, to):0.0} m left (moved {moved:0.0} m)");
             }
         }
@@ -1763,7 +2258,7 @@ namespace KennerZombies
                     if (d < 4f + size.magnitude / 2f)
                         near.Add($"{o.name} at {c} size {size} turn {o.transform.eulerAngles.y:0}");
                 }
-                ZombiesPlugin.Log.LogInfo($"[ai] why no path {from} -> {goal}: start {(a ? $"{Vector3.Distance(from, ha.position):0.00} m off the navmesh" : "OFF the navmesh")}, "
+                AiLog($"[ai] why no path {from} -> {goal}: start {(a ? $"{Vector3.Distance(from, ha.position):0.00} m off the navmesh" : "OFF the navmesh")}, "
                     + $"goal {(b ? $"{Vector3.Distance(goal, hb.position):0.00} m off" : "OFF the navmesh")}; Unity's route: {path.status}, {path.corners.Length} corners, "
                     + $"stops at {stop} ({Vector3.Distance(stop, goal):0.0} m short). Carving near: {(near.Count == 0 ? "none" : string.Join("; ", near))}");
             }
@@ -1873,12 +2368,18 @@ namespace KennerZombies
                 else
                     continue;
                 // Only when its player is on the far side: the far end is nearer the player than this one, by a margin
+                // (or its route there goes over this link: the player beyond a wall the long way round from the far end; it
+                // stood at the theatre's seat link, user 2026-12-12: "zombies slumped doing nothing in the main theatre")
                 float here = Vector3.Distance(from, goal), there = Vector3.Distance(to, goal);
-                if (there > here - 0.5f)
+                if (there > here - 0.5f && !RouteOver(z, at, to, goal))
                     continue;
                 // A ledge (ends 0.6 m or more apart in height): only when its player is nearer the far end's floor too
                 // (Map Kit ledges, user 2026-11-15: up to a player above, down to one below)
                 if (Mathf.Abs(to.y - from.y) >= 0.6f && Mathf.Abs(goal.y - to.y) >= Mathf.Abs(goal.y - from.y))
+                    continue;
+                // Hellhounds never jump up a ledge: they run round by the stairs (user, 2026-12-12: "dont make it where
+                // dogs climb up the stage only that they run around up the stairs"; DogAround routes them)
+                if (to.y - from.y >= 0.6f && ZombiesDogs.Is(z))
                     continue;
                 NextCross[z] = Time.time + 4f;
                 // A drop (the far end well below): the original's jump-down; a rise: its jump-up; else the plain walk across
@@ -1886,10 +2387,68 @@ namespace KennerZombies
                     ZombiesPlugin.Instance.StartCoroutine(LedgeLink(z, from, to, false));
                 else if (to.y - from.y >= 0.6f && ZombiesTraverse.CanJumpUp)
                     ZombiesPlugin.Instance.StartCoroutine(LedgeLink(z, from, to, true));
+                // Something knee-high or more in the way (a seat row, a low wall): the original's mantle over it
+                else if (ObstacleTop(from, to) is float top && top >= 0.35f && ZombiesTraverse.CanClimb)
+                    // (its height over the end it stands at: the clip's sill is over its own feet)
+                    ZombiesPlugin.Instance.StartCoroutine(OverLink(z, to, top - (from.y - Mathf.Min(from.y, to.y))));
                 else
                     ZombiesPlugin.Instance.StartCoroutine(CrossLink(z, to));
                 return true;
             }
+            return false;
+        }
+
+        // A hound's way up to a player above it, with the ledges (jump-ups) left out: a point a little way along the
+        // stairs' route, so the bot's own route from there can't take the ledge either. Worked out at most every 1.5 s
+        private static readonly Dictionary<BotOwner, (Vector3 goal, Vector3 via, float until)> DogVia = new Dictionary<BotOwner, (Vector3, Vector3, float)>();
+        private static readonly UnityEngine.AI.NavMeshPath DogPath = new UnityEngine.AI.NavMeshPath();
+
+        private static Vector3 DogAround(BotOwner z, Vector3 at, Vector3 goal)
+        {
+            if (DogVia.TryGetValue(z, out var v) && Time.time < v.until && Vector3.Distance(v.goal, goal) < 2f
+                && Vector3.Distance(at, v.via) > 1.5f)
+                return v.via;
+            Vector3 via = goal;
+            if (UnityEngine.AI.NavMesh.SamplePosition(at, out UnityEngine.AI.NavMeshHit a, 2f, UnityEngine.AI.NavMesh.AllAreas)
+                && UnityEngine.AI.NavMesh.SamplePosition(goal, out UnityEngine.AI.NavMeshHit b, 3f, UnityEngine.AI.NavMesh.AllAreas)
+                && ZombiesNavLinks.WithoutLedges(() => UnityEngine.AI.NavMesh.CalculatePath(a.position, b.position, UnityEngine.AI.NavMesh.AllAreas, DogPath)
+                                                       && DogPath.status == UnityEngine.AI.NavMeshPathStatus.PathComplete))
+            {
+                // The corner 4 m or more along the route (or the end): far enough to keep going, near enough to stay on it
+                Vector3[] c = DogPath.corners;
+                float walked = 0f;
+                for (int i = 1; i < c.Length; i++)
+                {
+                    walked += Vector3.Distance(c[i - 1], c[i]);
+                    via = c[i];
+                    if (walked >= 4f && Vector3.Distance(c[i], at) > 1.5f)
+                        break;
+                }
+            }
+            DogVia[z] = (goal, via, Time.time + 1.5f);
+            return via;
+        }
+
+        private static readonly UnityEngine.AI.NavMeshPath LinkPath = new UnityEngine.AI.NavMeshPath();
+
+        // The navmesh route from here to the goal goes over to the link's far end first (its first few corners)
+        private static readonly Dictionary<BotOwner, float> NextRouteOver = new Dictionary<BotOwner, float>();
+
+        private static bool RouteOver(BotOwner z, Vector3 at, Vector3 to, Vector3 goal)
+        {
+            // A route each second at most per zombie (it's asked on every look while it stands at a link's end)
+            if (NextRouteOver.TryGetValue(z, out float next) && Time.time < next)
+                return false;
+            NextRouteOver[z] = Time.time + 1f;
+            if (!UnityEngine.AI.NavMesh.SamplePosition(at, out UnityEngine.AI.NavMeshHit a, 2f, UnityEngine.AI.NavMesh.AllAreas)
+                || !UnityEngine.AI.NavMesh.SamplePosition(goal, out UnityEngine.AI.NavMeshHit b, 3f, UnityEngine.AI.NavMesh.AllAreas)
+                || !UnityEngine.AI.NavMesh.CalculatePath(a.position, b.position, UnityEngine.AI.NavMesh.AllAreas, LinkPath)
+                || LinkPath.status == UnityEngine.AI.NavMeshPathStatus.PathInvalid)
+                return false;
+            Vector3[] c = LinkPath.corners;
+            for (int i = 1; i < c.Length && i <= 3; i++)
+                if (new Vector2(c[i].x - to.x, c[i].z - to.z).magnitude < 1.2f && Mathf.Abs(c[i].y - to.y) < 1f)
+                    return true;
             return false;
         }
 
@@ -1919,6 +2478,67 @@ namespace KennerZombies
                 ZombiesPlugin.Instance.StartCoroutine(CrossLink(z, to));
         }
 
+        // The highest top a walk across a link climbs over (BO3's mantle_over_48 is 1.22 m)
+        private const float MantleTop = 1.45f;
+
+        // How high a half wall between a level link's ends may reach over its lower end and still be climbed: Kino's
+        // right-hand theatre half wall has a rail 1.6 m over the low side (1.3 m over the high side it's crossed from)
+        private const float MantleReach = 1.8f;
+
+        // The highest top between a level link's ends, over the lower end's floor (null: nothing up to a mantle's height).
+        // Looked at every 10 cm: a half wall is thinner than the old eighths of the link (user, 2026-12-13: "zombies still
+        // are not vaulting the walls in the main theatre"; they stood 2 m short at that wall, 40 times a match)
+        // Worked out once per link a match (the walls don't move): up to 80 rays the first time, none after
+        private static readonly Dictionary<(Vector3, Vector3), float?> ObstacleTops = new Dictionary<(Vector3, Vector3), float?>();
+        private static int _obstacleFloors = -1;
+
+        private static float? ObstacleTop(Vector3 from, Vector3 to)
+        {
+            if (ObstacleTops.TryGetValue((from, to), out float? known))
+                return known;
+            float? top = FindObstacleTop(from, to);
+            ObstacleTops[(from, to)] = top;
+            return top;
+        }
+
+        private static float? FindObstacleTop(Vector3 from, Vector3 to)
+        {
+            if (_obstacleFloors == -1)
+                _obstacleFloors = LayerMask.GetMask("HighPolyCollider", "LowPolyCollider", "Terrain", "Default");
+            int floors = _obstacleFloors;
+            float low = Mathf.Min(from.y, to.y);
+            float best = -1f;
+            int n = Mathf.Clamp(Mathf.CeilToInt(new Vector2(to.x - from.x, to.z - from.z).magnitude / 0.1f), 8, 80);
+            for (int i = 1; i < n; i++)
+            {
+                Vector3 p = Vector3.Lerp(from, to, (float)i / n);
+                if (Physics.Raycast(new Vector3(p.x, low + MantleReach + 0.3f, p.z), Vector3.down, out RaycastHit hit, MantleReach + 0.6f, floors, QueryTriggerInteraction.Ignore)
+                    && hit.point.y <= low + MantleReach)
+                    best = Mathf.Max(best, hit.point.y - low);
+            }
+            return best > 0f ? best : (float?)null;
+        }
+
+        // A mantle over a link's obstacle, from where it stands; the walk across if the clip can't run
+        private static System.Collections.IEnumerator OverLink(BotOwner z, Vector3 to, float top)
+        {
+            Player body = z?.GetPlayer;
+            if (body == null)
+                yield break;
+            Busy.Add(z);
+            ClimbingUntil[z] = Time.time + 6f;
+            Hold(z, 6f);
+            bool over = false;
+            bool sprinter = Pace.TryGetValue(z, out float pace) && pace > 1f;
+            yield return ZombiesTraverse.Over(z, body.Transform.position, to, top, sprinter, ok => over = ok);
+            Hold(z, 0.05f);
+            ClimbingUntil.Remove(z);
+            Busy.Remove(z);
+            LastGoal.Remove(z);
+            if (!over && body != null && body.HealthController.IsAlive)
+                ZombiesPlugin.Instance.StartCoroutine(CrossLink(z, to));
+        }
+
         // A short straight walk across the link (through a doorway too tight for the bake): its pace, on the ground
         private static System.Collections.IEnumerator CrossLink(BotOwner z, Vector3 to)
         {
@@ -1931,6 +2551,14 @@ namespace KennerZombies
                 speed = CrawlPace;
             float until = Time.time + 6f, nextHold = 0f;
             Vector3 start = body.Transform.position;
+            // Its own mover off first, as the climbs do: following its path it pulled the body back each frame
+            try
+            {
+                z.Mover?.Stop();
+            }
+            catch
+            {
+            }
             while (body != null && body.HealthController.IsAlive && Time.time < until)
             {
                 Vector3 at = body.Transform.position;
@@ -1949,8 +2577,17 @@ namespace KennerZombies
                 step.y = Mathf.MoveTowards(at.y, to.y, 4f * Time.deltaTime);
                 // The real floor under the step (not the navmesh: in the gap its nearest point is back where it
                 // started, and every step snapped back: "walked 0.1 m, 1.5 m short")
-                if (Physics.Raycast(step + Vector3.up * 0.8f, Vector3.down, out RaycastHit floor, 2f,
-                        LayerMask.GetMask("HighPolyCollider", "LowPolyCollider", "Terrain", "Default"), QueryTriggerInteraction.Ignore))
+                // Looked for from over a mantle's height first (a BO3 mantle_over link crosses a seat row or a low wall:
+                // from 0.8 m the ray began inside the seats' box, the step went into it and was pushed back each frame,
+                // Kino 2026-12-08 "walked 0.0 m, 2.0 m short"); a top higher than a mantle (a beam overhead) is not
+                // stood on: the low look then
+                int floors = LayerMask.GetMask("HighPolyCollider", "LowPolyCollider", "Terrain", "Default");
+                float low = Mathf.Min(at.y, to.y);
+                if (Physics.Raycast(new Vector3(step.x, low + MantleTop + 0.3f, step.z), Vector3.down, out RaycastHit over, MantleTop + 1.5f, floors, QueryTriggerInteraction.Ignore)
+                    && over.point.y <= low + MantleTop)
+                    // Up onto the top at once (part way, the body sat in the box and was pushed back), down it eases
+                    step.y = over.point.y >= at.y ? over.point.y : Mathf.MoveTowards(at.y, over.point.y, 4f * Time.deltaTime);
+                else if (Physics.Raycast(step + Vector3.up * 0.8f, Vector3.down, out RaycastHit floor, 2f, floors, QueryTriggerInteraction.Ignore))
                     step.y = floor.point.y;
                 body.Teleport(step, false);
                 Face(z, to + Vector3.up * 1.4f);
@@ -1959,7 +2596,7 @@ namespace KennerZombies
             LastGoal.Remove(z);
             Busy.Remove(z);
             if (body != null)
-                ZombiesDebug.Log($"[ai] zombie walked a nav link: {Vector3.Distance(start, body.Transform.position):0.0} m, {Vector3.Distance(body.Transform.position, to):0.0} m short");
+                ZombiesDebug.Log($"[ai] zombie walked a nav link: {Vector3.Distance(start, body.Transform.position):0.0} m, {Vector3.Distance(body.Transform.position, to):0.0} m short (from {start} to {to}, now at {body.Transform.position})");
         }
 
         // The standing player nearest a spot (down or dead ones aren't hunted), or null
@@ -2063,13 +2700,22 @@ namespace KennerZombies
         // barricade it goes to the barricade first. Close enough, it slaps (ZombiesSlaps; each client takes its own).
         private static void Hunt(BotOwner z, List<Player> players)
         {
-            // Down or dead players aren't hunted (a teammate's state comes over the network)
-            var standing = players.Where(Standing).ToList();
+            // Down or dead players aren't hunted (a teammate's state comes over the network). One list kept, not a new
+            // one per zombie per check (2026-12-16)
+            List<Player> standing = HuntStanding;
+            standing.Clear();
+            foreach (Player p in players)
+                if (Standing(p))
+                    standing.Add(p);
             if (standing.Count == 0)
                 return;
             Vector3 at = z.Position;
-            Player target = TargetFor(z, at, standing);
-            Vector3 goal = target.Transform.position;
+            // Someone away on a teleporter trip: their zombies gather (TargetWhileAway)
+            Vector3? gather = null;
+            Player target = ZombiesTeleporter.AnyAway ? TargetWhileAway(z, at, standing, out gather) : TargetFor(z, at, standing);
+            if (!gather.HasValue)
+                Gathering.Remove(z);
+            Vector3 goal = gather ?? target.Transform.position;
             // Webbed (Widow's Wine): it hunts on as it would, only far slower (CapSpeed, WebSpeed and its swings below);
             // never held still (user, 2026-12-01: "widows web is completely freezing zombies, it should just slow them down
             // a ton")
@@ -2103,6 +2749,13 @@ namespace KennerZombies
                 goal = monkey.Value;
                 Hunting(z, goal);
                 Face(z, goal + Vector3.up * 0.3f);
+                return;
+            }
+            // In with the players, its player away on a trip: it waits at the gather spot (outside, it still comes in by
+            // its barricade, as ever)
+            if (gather.HasValue && ClimbedIn.Contains(z))
+            {
+                GatherAt(z, at, gather.Value, target);
                 return;
             }
             if (!ClimbedIn.Contains(z))
@@ -2147,6 +2800,9 @@ namespace KennerZombies
                     Face(z, target.Transform.position + Vector3.up * 1.4f);
                     goto CrawlerMoved;
                 }
+                // A hound with its player up a ledge from it (Kino's stage): the way round with the ledges left out
+                if (ZombiesDogs.Is(z) && goal.y - at.y >= 0.6f && kind != ZombiesTrails.Kind.Direct)
+                    goal = DogAround(z, at, goal);
                 float moved, every;
                 if (!hunting)
                 {
@@ -2192,7 +2848,7 @@ namespace KennerZombies
                         {
                             status = z.GoToPoint(reach, false, 0.6f, false, false, true, false, false);
                             if (status == UnityEngine.AI.NavMeshPathStatus.PathComplete)
-                                ZombiesPlugin.Log.LogInfo($"[ai] zombie at {at}: no full way to its player at {target.Transform.position} ({target.Profile?.Nickname}), heading to the nearest reachable point {reach} ({Vector3.Distance(reach, goal):0.0} m from them): the navmesh doesn't join the player's spot to the rest");
+                                AiLog($"[ai] zombie at {at}: no full way to its player at {target.Transform.position} ({target.Profile?.Nickname}), heading to the nearest reachable point {reach} ({Vector3.Distance(reach, goal):0.0} m from them): the navmesh doesn't join the player's spot to the rest");
                         }
                     }
                     finally
@@ -2204,7 +2860,7 @@ namespace KennerZombies
                         && (!NoPathLogged.TryGetValue(z, out float logged) || Time.time - logged > 10f))
                     {
                         NoPathLogged[z] = Time.time;
-                        ZombiesPlugin.Log.LogInfo($"[ai] zombie at {at} (zone {ZombiesZones.ZoneAt(at)}) has {(status == UnityEngine.AI.NavMeshPathStatus.PathPartial ? "only part of a path" : "no path")} to {goal} " +
+                        AiLog($"[ai] zombie at {at} (zone {ZombiesZones.ZoneAt(at)}) has {(status == UnityEngine.AI.NavMeshPathStatus.PathPartial ? "only part of a path" : "no path")} to {goal} " +
                                                   $"({(ClimbedIn.Contains(z) ? "hunting" : "going to its barricade")}): the navmesh doesn't join them");
                         if (!ClimbedIn.Contains(z))
                             WhyNoPath(at, goal);
@@ -2308,12 +2964,27 @@ namespace KennerZombies
         private static readonly Dictionary<BotOwner, string> LockedOn = new Dictionary<BotOwner, string>();
         private const float SwitchAt = 0.75f, SwitchClose = 2.5f, SwitchCloseBy = 1f;
 
+        private static readonly List<Player> HuntStanding = new List<Player>();
+
         private static Player TargetFor(BotOwner z, Vector3 at, List<Player> standing)
         {
-            Player nearest = standing.OrderBy(p => Vector3.Distance(p.Transform.position, at)).First();
+            // Loops, not OrderBy/FirstOrDefault: their closures and sort made garbage for every zombie (2026-12-16)
+            Player nearest = null, mine = null;
+            float best = float.MaxValue;
+            bool locked = LockedOn.TryGetValue(z, out string id);
+            foreach (Player p in standing)
+            {
+                float d = Vector3.Distance(p.Transform.position, at);
+                if (d < best)
+                {
+                    best = d;
+                    nearest = p;
+                }
+                if (locked && mine == null && p.ProfileId == id)
+                    mine = p;
+            }
             if (!ZombiesMover.LockOn)
                 return nearest;
-            Player mine = LockedOn.TryGetValue(z, out string id) ? standing.FirstOrDefault(p => p.ProfileId == id) : null;
             if (mine != null && mine != nearest)
             {
                 float far = Vector3.Distance(mine.Transform.position, at), near = Vector3.Distance(nearest.Transform.position, at);
@@ -2323,6 +2994,67 @@ namespace KennerZombies
             LockedOn[z] = nearest.ProfileId;
             return nearest;
         }
+
+        // Players away on a teleporter trip (Kino: up in the Pack-a-Punch room, user 2026-12-08: "zombies should gather at
+        // the bottom of the stage for players in the pap room unless some players are not in there of which they will still
+        // be chased by their own zombies or any that deem it worth a chase"). A zombie after a player still here keeps on
+        // after them; one after an away player (or new, with an away player nearest) takes a player still here within
+        // WorthChase, else waits at the teleporter's gather spot (BO3's teleporter_poi) for its player to come back.
+        private const float WorthChase = 20f;
+        private static readonly Dictionary<BotOwner, (Vector3 spot, float time)> Gathering = new Dictionary<BotOwner, (Vector3, float)>();
+
+        private static Player TargetWhileAway(BotOwner z, Vector3 at, List<Player> standing, out Vector3? gather)
+        {
+            gather = null;
+            var here = standing.Where(p => !ZombiesTeleporter.IsAway(p)).ToList();
+            if (here.Count == standing.Count)
+                return TargetFor(z, at, standing);
+            Player locked = LockedOn.TryGetValue(z, out string id) ? standing.FirstOrDefault(p => p.ProfileId == id) : null;
+            bool lockedAway = locked != null && ZombiesTeleporter.IsAway(locked);
+            if (here.Count > 0)
+            {
+                if (locked != null && !lockedAway)
+                    return TargetFor(z, at, here);
+                Player nearHere = here.OrderBy(p => Vector3.Distance(p.Transform.position, at)).First();
+                Player nearAll = standing.OrderBy(p => Vector3.Distance(p.Transform.position, at)).First();
+                if (Vector3.Distance(nearHere.Transform.position, at) <= WorthChase || locked == null && nearAll == nearHere)
+                    return TargetFor(z, at, here);
+            }
+            Player away = lockedAway ? locked : standing.Where(ZombiesTeleporter.IsAway).OrderBy(p => Vector3.Distance(p.Transform.position, at)).First();
+            gather = ZombiesTeleporter.GatherSpot(away, z.GetInstanceID());
+            // No teleporter to gather by: as ever
+            if (!gather.HasValue)
+                return TargetFor(z, at, standing);
+            LockedOn[z] = away.ProfileId;
+            return away;
+        }
+
+        // Off to its place at the gather spot, then it stands there looking up at where its player went
+        private static void GatherAt(BotOwner z, Vector3 at, Vector3 spot, Player away)
+        {
+            if (!Gathering.TryGetValue(z, out var was) || Vector3.Distance(was.spot, spot) > 0.5f)
+                ZombiesDebug.Log($"[ai] zombie at {at}: its player {away?.Profile?.Nickname} is away on a trip, gathers at {spot}");
+            Gathering[z] = (spot, Time.time);
+            NextSlap[z] = Time.time + SlapEvery;
+            if (ZombiesCrawlers.Is(z.GetPlayer))
+            {
+                CrawlTo(z, spot, 0.6f);
+                return;
+            }
+            if (FlatDistance(at, spot) <= 0.9f && Mathf.Abs(at.y - spot.y) < 1.5f)
+            {
+                Hold(z, 0.6f);
+                if (away != null)
+                    Face(z, away.Transform.position + Vector3.up * 1.4f);
+                return;
+            }
+            Hunting(z, spot);
+            FaceAlong(z);
+        }
+
+        // Waiting at its gather spot: not stuck
+        private static bool GatheredNear(BotOwner z, Vector3 at) =>
+            Gathering.TryGetValue(z, out var g) && Time.time - g.time < 3f && FlatDistance(at, g.spot) < 3f;
 
         // Near enough to swing: it stands and swings. Its route went on to the player's own spot, so a crowd kept
         // shoving into them, sliding and jittering round them. It walks again once they're out of its reach
@@ -2431,7 +3163,7 @@ namespace KennerZombies
                 return;
             NextThrow[z] = Time.time + ThrowEvery;
             NextThrowAt[target.ProfileId] = Time.time + ThrowGapPerTarget;
-            ZombiesPlugin.Log.LogInfo($"[ai] zombie at {at} throws rubble at a player it can't reach ({(high ? $"{p.y - at.y:0.0} m up" : noRoute ? "no route" : "stuck close")}, {flat.magnitude:0.0} m)");
+            AiLog($"[ai] zombie at {at} throws rubble at a player it can't reach ({(high ? $"{p.y - at.y:0.0} m up" : noRoute ? "no route" : "stuck close")}, {flat.magnitude:0.0} m)");
             ZombiesPlugin.Instance.StartCoroutine(Throw(z, target));
         }
 
@@ -2923,7 +3655,25 @@ namespace KennerZombies
         private static readonly EquipmentSlot[] WeaponSlots = { EquipmentSlot.Scabbard, EquipmentSlot.FirstPrimaryWeapon, EquipmentSlot.SecondPrimaryWeapon, EquipmentSlot.Holster };
         private static readonly HashSet<BotOwner> LoggedWeapons = new HashSet<BotOwner>();
 
-        private static void HideWeapons(BotOwner z) => HideWeapons(z?.GetPlayer, z);
+        private static void HideWeapons(BotOwner z)
+        {
+            Player body = z?.GetPlayer;
+            if (body == null)
+                return;
+            // Its first 15 s, then again only when its hands change, as a Fika client does below: two renderer searches
+            // over every zombie's whole body twice a second made most of CheckZombies' garbage (2026-12-16)
+            float now = Time.time;
+            GameObject hands = body.HandsController?.ControllerGameObject;
+            if (!HiddenSince.TryGetValue(body.ProfileId, out var seen))
+                HiddenSince[body.ProfileId] = seen = (now, null);
+            if (now - seen.first > 15f && hands == seen.hands)
+                return;
+            HideWeapons(body, z);
+            HiddenSince[body.ProfileId] = (seen.first, hands);
+        }
+
+        private static readonly List<Renderer> FoundRenderers = new List<Renderer>();
+        private static readonly List<MeshRenderer> FoundMeshes = new List<MeshRenderer>();
 
         private static float _nextHideAll;
         private static readonly HashSet<string> HiddenOnce = new HashSet<string>();
@@ -2970,14 +3720,18 @@ namespace KennerZombies
             {
                 GameObject hands = body.HandsController?.ControllerGameObject;
                 if (hands != null)
-                    foreach (Renderer r in hands.GetComponentsInChildren<Renderer>(true))
+                    hands.GetComponentsInChildren(true, FoundRenderers);
+                else
+                    FoundRenderers.Clear();
+                foreach (Renderer r in FoundRenderers)
                         if (r.enabled)
                         {
                             r.enabled = false;
                             hidden++;
                         }
                 // Anything else on the body that's a weapon (a melee model hung on a hand bone): by its own or a parent's name
-                foreach (MeshRenderer r in ((Component)body).GetComponentsInChildren<MeshRenderer>(true))
+                ((Component)body).GetComponentsInChildren(true, FoundMeshes);
+                foreach (MeshRenderer r in FoundMeshes)
                     if (r.enabled && IsWeaponModel(r.transform))
                     {
                         r.enabled = false;
@@ -2987,7 +3741,8 @@ namespace KennerZombies
                 {
                     if (view == null || !WeaponSlots.Contains(view._equipmentSlot) || view.Model == null)
                         continue;
-                    foreach (Renderer r in view.Model.GetComponentsInChildren<Renderer>(true))
+                    view.Model.GetComponentsInChildren(true, FoundRenderers);
+                    foreach (Renderer r in FoundRenderers)
                         if (r.enabled)
                         {
                             r.enabled = false;
@@ -3064,7 +3819,11 @@ namespace KennerZombies
 
         private static readonly Dictionary<BotOwner, float> SpawnedAt = new Dictionary<BotOwner, float>();
         private static float _fewSince = -1f;
-        public static ConfigEntry<float> OutsideMost, LastFewMost;
+        public static ConfigEntry<float> OutsideMost, LastFewMost, LeftBehind;
+
+        // Left behind: no player within this (m), none sees it and none is in its zone
+        private const float LeftBehindDistance = 35f, LeftBehindAfterSpawn = 6f, OutOfPlayDistance = 12f;
+        private static readonly Dictionary<BotOwner, float> LeftSince = new Dictionary<BotOwner, float>();
 
         /// <summary>F12 / the host: straight to this round (the exfil's first, to test it).</summary>
         public static void JumpToRound(int round)

@@ -120,6 +120,35 @@ namespace KennerZombies
             _remaking = false;
             ZombiesPlugin.Log.LogInfo($"Zombies sound: EFT reset the audio (#{Resets}{(deviceChanged ? ", device changed" : "")}): " +
                                       $"{made} clips made again now ({seconds:0} s), {Pending.Count} to remake when next played, {restarted} loops restarted");
+            _trickleGen++;
+            if (Pending.Count > 0 && ZombiesPlugin.Instance != null)
+                ZombiesPlugin.Instance.StartCoroutine(Trickle(_trickleGen));
+        }
+
+        // A new reset starts a new trickle (the old one stops: its clips are stale again)
+        private static int _trickleGen;
+
+        // The rest remade in the background, about 1.5 ms of it a frame (at least one clip), so a sound's first play after
+        // the reset doesn't read its file then (2026-12-13 log: 454 left to remake, a 57 ms hitch at a hound's first sounds)
+        private static System.Collections.IEnumerator Trickle(int gen)
+        {
+            // Short ones only (effects, voice lines): a long music bed stays for when it's played, as before
+            var queue = new Queue<AudioClip>();
+            foreach (KeyValuePair<AudioClip, Made> kv in Pending)
+                if (kv.Value.Clip == null || kv.Value.Clip.length <= 20f)
+                    queue.Enqueue(kv.Key);
+            var watch = new System.Diagnostics.Stopwatch();
+            while (queue.Count > 0 && gen == _trickleGen)
+            {
+                yield return null;
+                watch.Restart();
+                do
+                {
+                    AudioClip old = queue.Dequeue();
+                    if (Pending.ContainsKey(old))
+                        RemakeNow(old);
+                } while (queue.Count > 0 && watch.Elapsed.TotalMilliseconds < 1.5);
+            }
         }
 
         /// <summary>The clip from &lt;dir&gt;\&lt;name&gt;.wav, or null (missing or not 16-bit PCM; logged).</summary>

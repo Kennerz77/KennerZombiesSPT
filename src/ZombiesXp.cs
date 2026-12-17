@@ -78,8 +78,18 @@ namespace KennerZombies
                 r.Lines.Add(new Line { What = $"EXFIL BONUS (+{ZombiesExfil.BonusFactor * 100f:0}%)", Count = 1, Each = bonus, Xp = bonus });
                 r.Xp += bonus;
             }
+            // CHEAT MODE: more off than ANY NUMBER (which it stands in for), and nothing toward challenges or weapon mastery
+            // (user, 2026-12-14)
+            if (ZombiesBoxPicks.MatchCheat)
+            {
+                r.Guns = new Dictionary<string, int[]>();
+                r.Ch = new Dictionary<string, long>();
+                int cut = -Mathf.RoundToInt(Mathf.Max(0, r.Xp) * ZombiesBoxPicks.CheatCut);
+                r.Lines.Add(new Line { What = $"CHEAT MODE: NO CHALLENGES OR MASTERY (-{ZombiesBoxPicks.CheatCut * 100f:0}%)", Count = 1, Each = cut, Xp = cut });
+                r.Xp += cut;
+            }
             // The host let ANY NUMBER of wonder weapons into the box: 30% off everything above (user, 2026-11-16)
-            if (ZombiesWonder.MatchAny && r.Xp > 0)
+            else if (ZombiesWonder.MatchAny && r.Xp > 0)
             {
                 int cut = -Mathf.RoundToInt(r.Xp * ZombiesWonder.AnyNumberCut);
                 r.Lines.Add(new Line { What = $"ANY NUMBER OF WONDER WEAPONS (-{ZombiesWonder.AnyNumberCut * 100f:0}%)", Count = 1, Each = cut, Xp = cut });

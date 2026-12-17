@@ -108,7 +108,7 @@ namespace KennerZombies
                 return GunDefs(tpl).Count(x => x.Stat != "all" && GunLive(tpl, x, out _) >= x.Goal);
             ZombiesMastery.Progress p = ZombiesMastery.Of(tpl);
             long banked = c.Stat == "heads" ? p.Heads : p.Kills;
-            if (ZombiesMatch.Active && ZombiesStats.Mine.Guns.TryGetValue(tpl, out int[] g))
+            if (ZombiesBoxPicks.Counts && ZombiesStats.Mine.Guns.TryGetValue(tpl, out int[] g))
                 thisMatch = c.Stat == "heads" ? g[1] : g[0];
             return banked + thisMatch;
         }
@@ -183,10 +183,10 @@ namespace KennerZombies
             {
                 // A pinned gun challenge's stand-in: "gun:<tpl>:<kills|heads>"
                 string[] g = c.Stat.Split(':');
-                thisMatch = ZombiesMatch.Active && g.Length == 3 && ZombiesStats.Mine.Guns.TryGetValue(g[1], out int[] kh) ? (g[2] == "heads" ? kh[1] : kh[0]) : 0;
+                thisMatch = ZombiesBoxPicks.Counts && g.Length == 3 && ZombiesStats.Mine.Guns.TryGetValue(g[1], out int[] kh) ? (g[2] == "heads" ? kh[1] : kh[0]) : 0;
                 return c.Progress + thisMatch;
             }
-            thisMatch = ZombiesMatch.Active && _match.TryGetValue(c.Stat, out long v) ? v : 0;
+            thisMatch = ZombiesBoxPicks.Counts && _match.TryGetValue(c.Stat, out long v) ? v : 0;
             return c.Stat.StartsWith("best_") ? System.Math.Max(c.Progress, thisMatch) : c.Progress + thisMatch;
         }
 
@@ -208,7 +208,8 @@ namespace KennerZombies
         /// <summary>In a match: this match's counts kept fresh, and a challenge finished mid-match pops up.</summary>
         public static void Tick()
         {
-            if (!ZombiesMatch.Active || All.Count == 0 || Time.unscaledTime < _nextCount)
+            // CHEAT MODE (ZombiesBoxPicks): this match counts for none of them
+            if (!ZombiesBoxPicks.Counts || All.Count == 0 || Time.unscaledTime < _nextCount)
                 return;
             _nextCount = Time.unscaledTime + 0.5f;
             _match = ThisMatch(ZombiesStats.Mine);

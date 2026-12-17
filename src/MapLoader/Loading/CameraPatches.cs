@@ -39,9 +39,27 @@ namespace KennerZombies.MapLoader.Loading
                 Loader.Verbose("Added FrostbiteEffect to the fallback camera");
             }
             HealPostProcessLayer(__instance.gameObject);
+            NoStandingSharpen(__instance.gameObject);
             GraphicsModsCompat.PrepareCamera(__instance.gameObject);
             // before EffectsController caches RainScreenDrops/ScreenWater and WeatherController looks for TOD_Scattering
             WeatherActivation.CopyCameraEffects(__instance.gameObject);
+        }
+
+        // Cam2 ships its CC_Sharpen image effect switched on; every retail map camera ships it off, values otherwise the
+        // same (Customs' Cam2_obshaga_zalupa4, Factory night's Cam2_nightfactory; read from their assets 2026-12-07). The
+        // game's EffectsController turns it on only while an effect (a stim, a hit) asks for it. Left on, it sharpened the
+        // TAA's frame-to-frame jitter on every edge, and a still view of Kino blinked where Customs stays steady (user,
+        // 2026-12-07: "it feels like my screen is blinking rapidly"). Switched off before EffectsController starts, as retail.
+        private static void NoStandingSharpen(GameObject go)
+        {
+            var type = AccessTools.TypeByName("CC_Sharpen");
+            if (type == null)
+                return;
+            if (go.GetComponent(type) is Behaviour sharpen && sharpen.enabled)
+            {
+                sharpen.enabled = false;
+                Loader.Verbose("Fallback camera: CC_Sharpen off, as on retail map cameras");
+            }
         }
 
         private static void HealPostProcessLayer(GameObject go)

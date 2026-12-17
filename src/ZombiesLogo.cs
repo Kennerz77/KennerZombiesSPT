@@ -63,7 +63,7 @@ namespace KennerZombies
             {
                 _logged = true;
                 foreach (Image i in images)
-                    ZombiesPlugin.Log.LogInfo($"Zombies logo: image '{i.name}' sprite '{i.sprite.name}' size {i.rectTransform.rect.size}");
+                    ZombiesDebug.Log($"Zombies logo: image '{i.name}' sprite '{i.sprite.name}' size {i.rectTransform.rect.size}");
             }
             int n = 0;
             foreach (Image i in images.Where(i => i.sprite != _logo && (i.sprite.name.IndexOf("logo", StringComparison.OrdinalIgnoreCase) >= 0
@@ -75,11 +75,11 @@ namespace KennerZombies
                 i.preserveAspect = true;
                 n++;
             }
-            ZombiesPlugin.Log.LogInfo($"Zombies logo: {n} logo image(s) swapped on the {(screen != null ? "loading screen" : "main menu")}");
+            ZombiesDebug.Log($"Zombies logo: {n} logo image(s) swapped on the {(screen != null ? "loading screen" : "main menu")}");
             // None found here: the big images on screen named, so the right one can be matched
             if (n == 0)
                 foreach (Image i in images.Where(i => i.rectTransform.rect.width > 300f).Take(25))
-                    ZombiesPlugin.Log.LogInfo($"Zombies logo: (none matched) image '{i.name}' sprite '{i.sprite.name}' size {i.rectTransform.rect.size}");
+                    ZombiesDebug.Log($"Zombies logo: (none matched) image '{i.name}' sprite '{i.sprite.name}' size {i.rectTransform.rect.size}");
         }
 
         /// <summary>EFT's own logo again.</summary>

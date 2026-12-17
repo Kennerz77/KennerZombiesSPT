@@ -63,6 +63,9 @@ namespace KennerZombies
         /// <summary>Logs a sound's state once, a moment after it started.</summary>
         public static void Report(AudioSource s, string name)
         {
+#if RELEASE
+            return; // dev builds only: release logs stay quiet
+#endif
             if (s == null || !Logged.Add(name) || ZombiesPlugin.Instance == null)
                 return;
             ZombiesPlugin.Instance.StartCoroutine(ReportLater(s, name));

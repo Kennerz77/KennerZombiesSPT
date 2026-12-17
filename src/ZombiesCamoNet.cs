@@ -135,7 +135,7 @@ namespace KennerZombies
                 return seen.color;
             if (ShotColorSeen.Count > 256)
                 ShotColorSeen.Clear();
-            string camo = Worn(gun, out _, out _)?.Id;
+            string camo = ShotCamo(gun)?.Id;
             Color? c = camo != null && ShotColors.TryGetValue(camo, out Color found) ? found : (Color?)null;
             ShotColorSeen[id] = (c, Time.time + 0.5f);
             return c;
@@ -153,16 +153,28 @@ namespace KennerZombies
                 return seen.on;
             if (RainbowSeen.Count > 256)
                 RainbowSeen.Clear();
-            bool on = Worn(gun, out _, out _)?.Id == PrismId;
+            bool on = ShotCamo(gun)?.Id == PrismId;
             RainbowSeen[id] = (on, Time.time + 0.5f);
             return on;
         }
 
         // The camo the gun's owner has on it (their Pack-a-Punch pick once it's upgraded); said: "owner|key" for the log
-        private static ZombiesMastery.Camo Worn(Item gun, out bool keep, out string said)
+        private static ZombiesMastery.Camo Worn(Item gun, out bool keep, out string said) => Worn(gun, out keep, out said, out _);
+
+        // The camo whose shots the gun fires (user, 2026-12-07: a weapon skin's coloured tracer and muzzle flash only until
+        // the gun is Pack-a-Punched; Pack-a-Punched with no Pack-a-Punch camo picked, Pack-a-Punch's own tracer and flash)
+        private static ZombiesMastery.Camo ShotCamo(Item gun)
+        {
+            ZombiesMastery.Camo camo = Worn(gun, out _, out _, out bool skinOnPap);
+            return skinOnPap ? null : camo;
+        }
+
+        // skinOnPap: the gun is Pack-a-Punched but wears its owner's plain pick (no Pack-a-Punch camo picked)
+        private static ZombiesMastery.Camo Worn(Item gun, out bool keep, out string said, out bool skinOnPap)
         {
             keep = false;
             said = null;
+            skinOnPap = false;
             if (!ZombiesMatch.Active || gun == null || ZombiesMastery.IsWonder(gun.TemplateId.ToString()))
                 return null;
             // In a Pack-a-Punch machine the gun is out of its owner's inventory: the machine says whose it is
@@ -195,6 +207,8 @@ namespace KennerZombies
                 camoId = papId;
                 keep = true;
             }
+            else if (camoId != null && ZombiesPaP.Infused(gun))
+                skinOnPap = true;
             said = $"{(mine ? "my" : owner)}|{tpl}|{camoId}";
             return ZombiesMastery.CamoById(camoId);
         }

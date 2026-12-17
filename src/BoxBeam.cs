@@ -10,11 +10,13 @@ namespace KennerZombies
     internal class BoxBeam : MonoBehaviour
     {
         // Narrow at the box, spreading out higher up (the user, 2026-11-01); twice as tall (the user, 2026-11-01)
-        private const float FootWidth = 0.5f, TopWidth = 6f, Height = 80f;
-        private const float NearDistance = 3f, FarDistance = 40f;
+        // Thicker and plainer (user, 2026-12-13: "make the box' beaming blue light thicker and more obvious"; it was 0.5 m
+        // to 6 m wide, 0.03 to 0.75 strong)
+        private const float FootWidth = 1.1f, TopWidth = 10f, Height = 80f;
+        private const float NearDistance = 3f, FarDistance = 30f;
         // Stronger from afar (the user wanted it brighter higher up, 2026-11-01)
-        private const float NearAlpha = 0.03f, FarAlpha = 0.75f;
-        private static readonly Color Blue = new Color(0.35f, 0.65f, 1f);
+        private const float NearAlpha = 0.1f, FarAlpha = 1f;
+        private static readonly Color Blue = new Color(0.4f, 0.72f, 1f);
 
         private Transform _box;
         private Material _material;
@@ -96,13 +98,13 @@ namespace KennerZombies
             {
                 float up = y / (float)(h - 1);
                 // Faint at the foot, stronger the higher it goes (to ~85% of its height), then fading out at the top
-                float vertical = Mathf.Lerp(0.15f, 1f, Mathf.SmoothStep(0f, 1f, up / 0.85f)) * Mathf.Clamp01((1f - up) / 0.15f)
+                float vertical = Mathf.Lerp(0.35f, 1f, Mathf.SmoothStep(0f, 1f, up / 0.85f)) * Mathf.Clamp01((1f - up) / 0.15f)
                                   * Mathf.Clamp01(up / 0.02f);
                 for (int x = 0; x < w; x++)
                 {
                     float across = Mathf.Abs(x / (float)(w - 1) * 2f - 1f);
                     // A wider bright core higher up, so the top reads as a solid shaft
-                    float core = Mathf.Pow(1f - across, Mathf.Lerp(2.2f, 1.4f, up));
+                    float core = Mathf.Pow(1f - across, Mathf.Lerp(1.5f, 0.9f, up));
                     tex.SetPixel(x, y, new Color(1f, 1f, 1f, core * vertical));
                 }
             }

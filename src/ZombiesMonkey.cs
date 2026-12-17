@@ -147,7 +147,9 @@ namespace KennerZombies
         public static bool Out => Monkeys.Any(m => m != null && m.Landed);
         private static PhysicMaterial _bouncy;
 
-        public static bool Is(Item item) => item != null && item.TemplateId.ToString() == Template;
+        // Compared as an id, not as text: TemplateId.ToString() made a new string for every item looked at (2026-12-16)
+        private static readonly MongoID TemplateMongo = new MongoID(Template);
+        public static bool Is(Item item) => item != null && item.TemplateId == TemplateMongo;
 
         /// <summary>How long a monkey plays before it goes off, from its landing (the song's length).</summary>
         public static float SongSeconds = 7.7f;
@@ -298,8 +300,17 @@ namespace KennerZombies
             return me == null || g.ProfileId == me.ProfileId;
         }
 
-        public static int Count(Player player) =>
-            player?.InventoryController?.Inventory.Equipment.GetAllItems().Count(Is) ?? 0;
+        public static int Count(Player player)
+        {
+            var equipment = player?.InventoryController?.Inventory?.Equipment;
+            if (equipment == null)
+                return 0;
+            int count = 0;
+            foreach (Item item in equipment.GetAllItems()) // no LINQ: this runs for the HUD
+                if (Is(item))
+                    count++;
+            return count;
+        }
 
         /// <summary>From the box (or a Max Ammo): the tactical slots filled to three monkeys.</summary>
         public static IEnumerator Give(Player player, string from = "the box")

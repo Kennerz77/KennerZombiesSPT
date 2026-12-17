@@ -37,6 +37,76 @@ namespace KennerZombies
         /// throwing every frame once stopped the match's fade-in further down the same OnGUI, so the match never loaded
         /// in (no round 1, the loading music playing on: user, 2026-11-28).
         /// </summary>
+        /// <summary>
+        /// The same with an argument, for a job that needs the player: call it with a lambda that captures nothing
+        /// (p => X.Tick(p)), which the compiler makes once. "() => X.Tick(me)" made a closure and a delegate every
+        /// frame for each of the match's 23 ticks (2026-12-16).
+        /// </summary>
+        public static void Measure<T>(string name, Action<T> job, T arg)
+        {
+            if (!ZombiesDebug.FrameReportOn)
+            {
+                try
+                {
+                    job(arg);
+                }
+                catch (Exception e)
+                {
+                    if (Failed.Add(name))
+                        ZombiesPlugin.Log.LogError($"Zombies: {name} failed ({e.GetType().Name}: {e.Message}); carrying on without it this frame\n{e.StackTrace}");
+                }
+                return;
+            }
+            long before = GC.GetTotalMemory(false);
+            Watch.Restart();
+            try
+            {
+                job(arg);
+            }
+            catch (Exception e)
+            {
+                if (Failed.Add(name))
+                    ZombiesPlugin.Log.LogError($"Zombies: {name} failed ({e.GetType().Name}: {e.Message}); carrying on without it this frame\n{e.StackTrace}");
+            }
+            finally
+            {
+                Watch.Stop();
+                Count(name, Watch.Elapsed.TotalMilliseconds, GC.GetTotalMemory(false) - before);
+            }
+        }
+
+        private static void Count(string name, double ms, long bytes)
+        {
+            if (!Costs.TryGetValue(name, out Cost c))
+                Costs[name] = c = new Cost();
+            c.Ms += ms;
+            c.WorstMs = Math.Max(c.WorstMs, ms);
+            c.Calls++;
+            if (bytes > 0)
+                c.Bytes += bytes;
+        }
+
+        private static long _probeAt;
+
+        /// <summary>
+        /// Memory made between two probes inside one job, to find which part of it makes garbage (frame report only):
+        /// ProbeStart() first, then Probe("part") after each part. Shown in the report's memory lines.
+        /// </summary>
+        public static void ProbeStart()
+        {
+            if (ZombiesDebug.FrameReportOn)
+                _probeAt = GC.GetTotalMemory(false);
+        }
+
+        public static void Probe(string name)
+        {
+            if (!ZombiesDebug.FrameReportOn)
+                return;
+            long now = GC.GetTotalMemory(false);
+            Count(name, 0, now - _probeAt);
+            _probeAt = now;
+        }
+
         public static void Measure(string name, Action job)
         {
             // Not timed with "Detailed log" off (release default): the job still runs, and one that throws is still
@@ -99,6 +169,7 @@ namespace KennerZombies
 
         private static readonly Dictionary<string, double> SlowOurs = new Dictionary<string, double>();
         private static double _slowOursTotal;
+        private static readonly Dictionary<string, double> SlowGame = new Dictionary<string, double>();
 
         private static void Markers(float dt)
         {
@@ -106,10 +177,20 @@ namespace KennerZombies
             try
             {
                 if (ZombiesMatch.Active)
+                {
                     ZombiesFrameTrace.PatchOnce(ZombiesPlugin.HarmonyInstance);
+                    ZombiesLoopTrace.Install();
+                    if (!ZombiesFrameTrace.GameOn)
+                    {
+                        EFT.BotOwner first = ZombiesRounds.Zombies.FirstOrDefault(z => z != null && z.GetPlayer != null);
+                        if (first != null)
+                            ZombiesFrameTrace.PatchGame(ZombiesPlugin.HarmonyInstance, first);
+                    }
+                }
                 if (ZombiesFrameTrace.On)
                 {
                     double ours = ZombiesFrameTrace.Take(SlowOurs, dt > 0.034f);
+                    ZombiesFrameTrace.TakeGame(SlowGame, dt > 0.034f);
                     if (dt > 0.034f)
                         _slowOursTotal += ours;
                 }
@@ -185,7 +266,7 @@ namespace KennerZombies
                       $"({_gcInSlow} with a garbage collection), collections {gc - _gcStart}, heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB");
             foreach (var kv in Costs.OrderByDescending(k => k.Value.Ms).Take(6))
                 sb.Append($"\n   {kv.Key}: {kv.Value.Ms / Math.Max(1, _frames):0.00} ms/frame (worst {kv.Value.WorstMs:0.0}), {kv.Value.Bytes / span / 1024f:0} KB/s");
-            foreach (var kv in Costs.Where(k => k.Value.Bytes / span > 100 * 1024).OrderByDescending(k => k.Value.Bytes).Take(4))
+            foreach (var kv in Costs.Where(k => k.Value.Bytes / span > 10 * 1024).OrderByDescending(k => k.Value.Bytes).Take(14))
                 sb.Append($"\n   memory: {kv.Key} {kv.Value.Bytes / span / 1024f:0} KB/s");
             if (_slowSeen > 0)
             {
@@ -195,11 +276,18 @@ namespace KennerZombies
                 if (ZombiesFrameTrace.On)
                     sb.Append($"\n   slow frames: our mods' code {_slowOursTotal / _slowSeen:0.0} ms of each on average; most: " +
                               string.Join(", ", SlowOurs.OrderByDescending(k => k.Value).Take(6).Select(k => $"{k.Key} {k.Value / _slowSeen:0.0} ms")));
+                if (ZombiesFrameTrace.GameOn && SlowGame.Count > 0)
+                    sb.Append($"\n   slow frames: the zombies' game code: " +
+                              string.Join(", ", SlowGame.OrderByDescending(k => k.Value).Take(10).Select(k => $"{k.Key} {k.Value / _slowSeen:0.0} ms")));
                 SlowIn.Clear();
                 SlowOurs.Clear();
+                SlowGame.Clear();
                 _slowOursTotal = 0;
                 _slowSeen = 0;
             }
+            string loop = ZombiesLoopTrace.Report(8);
+            if (loop != null)
+                sb.Append(loop);
             ZombiesPlugin.Log.LogInfo(sb.ToString());
             Costs.Clear();
             _since = Time.unscaledTime;

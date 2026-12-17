@@ -190,7 +190,8 @@ namespace KennerZombies
                     var (text, price) = Split(name);
                     bool selected = a == state.SelectedAction;
                     bool afford = !a.Disabled;
-                    float h = selected ? Prompt("Press", key, To(text), price, afford, a.Disabled, y, k)
+                    // A greyed one (nothing to do: needs the power, cooling down) never shows the key, selected or not
+                    float h = selected && !a.Disabled ? Prompt("Press", key, To(text), price, afford, false, y, k)
                         : Prompt(null, null, text, price, afford, true, y, k);
                     y += (h + 8f * k) / Screen.height;
                 }

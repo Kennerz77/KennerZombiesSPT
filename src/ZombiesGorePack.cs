@@ -45,7 +45,7 @@ namespace KennerZombies
             return _byBaseMesh.TryGetValue(baseMeshName, out head!) || _byPrefab.TryGetValue(prefabName, out head!);
         }
 
-        // keepReadable is for the offline check only; in game the cpu copy is dropped
+        // keepReadable keeps the cpu copy (the game keeps it: see ZombiesGoreRuntime.LoadPack)
         internal static ZombiesGorePack Load(string path, bool keepReadable = false)
         {
             var pack = new ZombiesGorePack();

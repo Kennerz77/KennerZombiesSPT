@@ -824,6 +824,16 @@ namespace KennerZombies
             }
         }
 
+        // Taken off with the body (back to EFT's pool): its eyes go too, or the next zombie had the last one's dead ones
+        private void OnDestroy()
+        {
+            if (_eyes == null)
+                return;
+            foreach (Transform e in _eyes)
+                if (e != null)
+                    Destroy(e.gameObject);
+        }
+
         private static bool MakeShared()
         {
             if (_glow != null && _dead != null && _quad != null)

@@ -138,6 +138,7 @@ namespace KennerZombies
             public void Init(Player p)
             {
                 _p = p;
+                ZombiesBodyReset.Remember(p);
                 Transform pelvis = p.PlayerBones?.Pelvis?.Original;
                 Transform root = pelvis != null ? pelvis.parent : p.Transform.Original;
                 if (root == null)

@@ -90,6 +90,11 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
         // number" switch (costs everyone 30% of the match's points): user, 2026-11-16
         [JsonPropertyName("wonder")] public List<string> Wonder { get; set; } = new();
         [JsonPropertyName("wonderAny")] public bool WonderAny { get; set; }
+        // The host's box weapons: the ones switched off, other mods' guns switched on, and cheat mode (no challenges, fewer
+        // points: each player's own game sees to that): user, 2026-12-14
+        [JsonPropertyName("boxOff")] public List<string> BoxOff { get; set; } = new();
+        [JsonPropertyName("boxOn")] public List<string> BoxOn { get; set; } = new();
+        [JsonPropertyName("boxCheat")] public bool BoxCheat { get; set; }
         [JsonPropertyName("members")] public List<Member> Members { get; set; } = new();
         [JsonIgnore] public HashSet<string> Invited { get; } = new();
         // Players asking to join this (private) lobby: id -> when asked (the host answers ACCEPT / DECLINE)
@@ -285,6 +290,12 @@ public class ZombiesPartyService(SaveServer saveServer, MailSendService mailSend
                     mine.Wonder = req.Wonder.Take(8).ToList();
                 if (mine.Id == sessionId && mine.State == "open" && req.WonderAny != null)
                     mine.WonderAny = req.WonderAny.Value;
+                if (mine.Id == sessionId && mine.State == "open" && req.BoxCheat != null)
+                {
+                    mine.BoxOff = (req.BoxOff ?? new()).Take(500).ToList();
+                    mine.BoxOn = (req.BoxOn ?? new()).Take(500).ToList();
+                    mine.BoxCheat = req.BoxCheat.Value;
+                }
             }
             // A party stuck starting or hosted when the match it was for is gone (the host's game crashed or quit, then
             // came back to the menu: user, 2026-11-10, the only fix was a server restart). The leader is back, in no
@@ -1102,6 +1113,10 @@ public record PartyRequest : IRequestData
     // The leader's wonder weapon picks and "any number" switch
     [JsonPropertyName("wonder")] public List<string>? Wonder { get; set; }
     [JsonPropertyName("wonderAny")] public bool? WonderAny { get; set; }
+    // The leader's box weapons and cheat mode (null: an older client)
+    [JsonPropertyName("boxOff")] public List<string>? BoxOff { get; set; }
+    [JsonPropertyName("boxOn")] public List<string>? BoxOn { get; set; }
+    [JsonPropertyName("boxCheat")] public bool? BoxCheat { get; set; }
     [JsonPropertyName("noInvites")] public bool NoInvites { get; set; }
     // This game is hosting or joining a match right now (null: an older client that doesn't say)
     [JsonPropertyName("busy")] public bool? Busy { get; set; }

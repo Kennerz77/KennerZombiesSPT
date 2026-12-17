@@ -74,6 +74,8 @@ namespace KennerZombies
             ShownWhileRacking.Clear();
             InMachine.Clear();
             Guns.Clear();
+            Found.Clear();
+            Missed.Clear();
             _shownMag = -1;
         }
 
@@ -297,6 +299,7 @@ namespace KennerZombies
                 _shownMag = -1;
                 return;
             }
+            ZombiesProfile.ProbeStart();
             // The counter keeps its numbers through a reload and changes once the reload is done 
             bool reloading = player.HandsController is Player.FirearmController firearm && firearm.IsInReloadOperation();
             if (!reloading || _shownGun != weapon.Id)
@@ -304,13 +307,17 @@ namespace KennerZombies
             InventoryController inventory = player.InventoryController;
             if (!reloading)
                 SweepSpares(inventory);
+            ZombiesProfile.Probe("Ammo tick: sweep");
             Magazine inGun = weapon.GetCurrentMagazine();
             if (!Guns.TryGetValue(weapon.Id, out GunAmmo gun))
             {
                 gun = new GunAmmo { Reserve = ReserveFor(weapon), AmmoTemplate = weapon.Template.defAmmo };
                 Guns[weapon.Id] = gun;
             }
-            if (ShowLauncher(player))
+            ZombiesProfile.Probe("Ammo tick: gun");
+            bool launcher = ShowLauncher(player);
+            ZombiesProfile.Probe("Ammo tick: launcher");
+            if (launcher)
             {
                 _shownGun = weapon.Id;
                 return;
@@ -355,8 +362,10 @@ namespace KennerZombies
             if (inGun != null)
                 Counts[inGun.Id] = inGun.Count;
 
+            ZombiesProfile.Probe("Ammo tick: mag out");
             // The spare: kept topped up from the reserve, made again when there's none
             Magazine spare = gun.Spare != null ? Find<Magazine>(inventory, gun.Spare) : null;
+            ZombiesProfile.Probe("Ammo tick: spare find");
             if (spare != null && spare.Id == gun.InGun)
                 spare = null;
             if (spare == null)
@@ -369,6 +378,7 @@ namespace KennerZombies
                     spare = MakeSpare(inventory, gun, weapon);
                 }
             }
+            ZombiesProfile.Probe("Ammo tick: spare");
             // Mid-reload the spare may be the mag EFT is swapping out: leave it alone until the reload is done (taking
             // the last empty mag away here threw "Trying to get parent of an item that doesn't have a parent" in EFT's
             // reload and the hands never came back)
@@ -390,6 +400,7 @@ namespace KennerZombies
                     ZombiesDebug.Log($"ammo: reload pooled: {inGunNow} in the gun, {rest} left ({spareNow} in the spare, {gun.Reserve} reserve)");
                 }
             }
+            ZombiesProfile.Probe("Ammo tick: pool");
             if (spare != null && !reloading)
             {
                 int room = Capacity(weapon, spare, false) - spare.Count;
@@ -412,6 +423,7 @@ namespace KennerZombies
                 }
             }
 
+            ZombiesProfile.Probe("Ammo tick: top up");
             if (reloading && _shownMag >= 0)
                 return;
             _shownGun = weapon.Id;
@@ -524,6 +536,10 @@ namespace KennerZombies
             // Only a stack still lying in a grid is the pile: a stack loaded whole into a barrel is the chamber's round now
             if (stack != null && (!(stack.Parent is GridItemAddress) || stack.StackObjectsCount <= 0))
                 stack = null;
+            // A pile made this tick is filled at once, even in the wait after a reload: it starts at one round, and a
+            // second reload inside the wait found that one alone (the MP-43 loaded one shell with both fired, user
+            // 2026-12-08). No reload has it yet, so the other games' copies can't be caught mid-reload
+            bool fresh = false;
             if (stack == null)
             {
                 gun.Spare = null;
@@ -531,6 +547,7 @@ namespace KennerZombies
                 {
                     _nextSpare = Time.time + 1f;
                     stack = MakeLooseStack(inventory, gun);
+                    fresh = stack != null && !reloading;
                 }
             }
             // The War Machine (a revolving cylinder): EFT loads one shell a reload; as one ends, every empty camora is
@@ -583,7 +600,7 @@ namespace KennerZombies
                 // Never mid-reload: the host's copy of the pile is replaced on a top-up (TellHost), and replacing it
                 // while its reload was taking rounds from it aborted the reload there (the pump shotgun vanished from
                 // the hands after a reload, user 2026-11-10)
-                if (cells > 0 && !settling)
+                if (cells > 0 && (!settling || fresh))
                 {
                     stack.StackObjectsCount += cells;
                     if (ZombiesDebug.InfiniteAmmo?.Value != true)
@@ -595,7 +612,7 @@ namespace KennerZombies
             else if (stack != null)
             {
                 int take = Mathf.Min(Mathf.Max(stack.StackMaxSize, 1) - stack.StackObjectsCount, gun.Reserve);
-                if (take > 0 && !settling)
+                if (take > 0 && (!settling || fresh))
                 {
                     stack.StackObjectsCount += take;
                     if (ZombiesDebug.InfiniteAmmo?.Value != true)
@@ -1171,8 +1188,66 @@ namespace KennerZombies
             SetRounds(extra, 0, gun.AmmoTemplate);
         }
 
-        private static T Find<T>(InventoryController inventory, string id) where T : Item =>
-            inventory.Inventory.Equipment.GetAllItems().FirstOrDefault(i => i.Id == id) as T;
+        // Find walked everything the player carries (EFT's nested iterators and a closure) up to three times a frame:
+        // about 0.3 MB/s of garbage, and EFT collects none in a raid (2026-12-16). A found item is remembered while it's
+        // still on the player; a miss for a moment (a mag that just left the gun is looked for again 0.2 s later).
+        private static readonly Dictionary<string, Item> Found = new Dictionary<string, Item>();
+        private static readonly Dictionary<string, float> Missed = new Dictionary<string, float>();
+
+        // The item an item sits in, all the way up, without GetRootItem (made garbage each call, and Find runs every frame).
+        // CurrentAddress, not Parent: Parent throws for an item with no parent (a thrown grenade, 2026-12-16)
+        private static Item RootOf(Item item)
+        {
+            try
+            {
+                for (int i = 0; i < 32 && item != null; i++)
+                {
+                    Item up = item.CurrentAddress?.Container?.ParentItem;
+                    if (up == null || up == item)
+                        return item;
+                    item = up;
+                }
+                return item;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static T Find<T>(InventoryController inventory, string id) where T : Item
+        {
+            if (id == null)
+                return null;
+            var equipment = inventory.Inventory.Equipment;
+            if (Found.TryGetValue(id, out Item item) && item != null && item.Id == id && RootOf(item) == equipment)
+                return item as T;
+            if (Missed.TryGetValue(id, out float until) && Time.time < until)
+                return null;
+            if (Found.Count + Missed.Count > 200)
+            {
+                Found.Clear();
+                Missed.Clear();
+            }
+            item = null;
+            foreach (Item i in equipment.GetAllItems())
+                if (i.Id == id)
+                {
+                    item = i;
+                    break;
+                }
+            if (item != null)
+            {
+                Found[id] = item;
+                Missed.Remove(id);
+            }
+            else
+            {
+                Found.Remove(id);
+                Missed[id] = Time.time + 0.2f;
+            }
+            return item as T;
+        }
 
         private static readonly HashSet<string> SpareFailLogged = new HashSet<string>();
 
@@ -1487,6 +1562,13 @@ namespace KennerZombies
         {
             if (weapon.TemplateId.ToString() == RaygunMk2Id)
                 return ZombiesPaP.Infused(weapon) ? Mk2PapReserve : Mk2Reserve;
+            // The Wunderwaffe DG-2: 3 shots with 15 behind them, 6 + 30 upgraded (it had the default 4 mags, 12: user 2026-12-08)
+            if (weapon.TemplateId.ToString() == WunderwaffeId)
+                return ZombiesPaP.Infused(weapon) ? 30 : 15;
+            // The Thundergun: 2 + 12, the Zeus Cannon 4 + 24, as BO's (user, 2026-12-13: "zeus cannon reserve should be
+            // multiplicative by 4, it is 22": the general x1.5 made 22 of 15)
+            if (weapon.TemplateId.ToString() == ThundergunId)
+                return ZombiesPaP.Infused(weapon) ? 24 : 12;
             if (_reserves == null)
                 LoadReserves();
             int r = _reserves.TryGetValue(weapon.TemplateId, out int known) ? known : 4 * Mathf.Max(1, weapon.GetMagazineSlot()?.ContainedItem is Magazine m ? m.MaxCount : 30);
@@ -1607,12 +1689,14 @@ namespace KennerZombies
                 // "nades and monkey bombs should stay where they are ... not move stuff all the time")
                 _slotWidth = Mathf.Max(_small.CalcSize(new GUIContent(" / 999")).x, _reserveSize.x) + Mathf.Max(_big.CalcSize(new GUIContent("999")).x, _magSize.x);
             }
+            ZombiesProfile.ProbeStart();
             float right = Screen.width - 60 * s, bottom = Screen.height - 50 * s;
             Vector2 rs = _reserveSize, ms = _magSize;
             // The zombies HUD's plate: dark glass fading out to the left, a red line under it (user, 2026-11-11)
             ZombiesHud.AmmoPlate(right + 40 * s, bottom + 6 * s, 520 * s, ms.y + 26 * s, s);
             Shadowed(new Rect(right - rs.x, bottom - rs.y, rs.x, rs.y), _reserveText, _small, _shownReserve == 0 ? new Color(1f, 0.3f, 0.3f) : new Color(0.82f, 0.8f, 0.76f), s);
             Shadowed(new Rect(right - rs.x - ms.x, bottom - ms.y + 4 * s, ms.x, ms.y), _magText, _big, _shownMag == 0 ? new Color(1f, 0.3f, 0.3f) : Color.white, s);
+            ZombiesProfile.Probe("Ammo HUD: plate, count");
             // Mule Kick's third gun: a kicking mule just left of the count (user, 2026-11-30)
             if (ZombiesPerks.HoldingThirdGun && MuleIcon() is Texture2D mule)
             {
@@ -1621,12 +1705,16 @@ namespace KennerZombies
             }
             // The alternate ammo's name and icon just above the counter, the gun's name just above that
             float aat = ZombiesAltAmmo.DrawHud(s, right, bottom - ms.y - 2 * s);
+            ZombiesProfile.Probe("Ammo HUD: alt ammo");
             // The gun's name sits above the counter, or above the alternate ammo line when there is one (the alternate
             // ammo line already fills the 44 px gap, so its height replaces that gap instead of adding to it)
             DrawName(s, right, bottom - ms.y - (aat > 0f ? aat + 6f * s : 44f * s));
+            ZombiesProfile.Probe("Ammo HUD: name");
             // The grenades, left of the count
             ZombiesGrenades.Draw(Singleton<GameWorld>.Instance?.MainPlayer, right - _slotWidth - 18 * s, bottom, s);
+            ZombiesProfile.Probe("Ammo HUD: grenades");
             LowAmmoPrompt(s);
+            ZombiesProfile.Probe("Ammo HUD: reload prompt");
         }
 
         private static Texture2D _mule;
@@ -1670,6 +1758,10 @@ namespace KennerZombies
             // Only numbers the counter shows for THIS gun: just after a swap it still holds the last gun's, and a 10-round
             // gun took a 40-round gun's "full" (user, 2026-11-11: "Press R to reload" on a full mag)
             if (_shownGun != w.Id)
+                return;
+            // Never on the Thundergun: two shots a canister, it would always be "low" (user, 2026-12-13: "thundergun should
+            // not get a reload prompt")
+            if (IsThundergun(w))
                 return;
             // The underbarrel launcher selected: one shell at a time, never "low" (user, 2026-11-11: the M16's M203 had the
             // reminder up all the time); its shell isn't the rifle's mag either, so it doesn't count to the full mag

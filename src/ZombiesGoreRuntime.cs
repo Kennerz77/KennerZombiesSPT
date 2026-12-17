@@ -73,7 +73,11 @@ internal sealed class ZombiesGoreRuntime
 
         try
         {
-            _pack = ZombiesGorePack.Load(path);
+            // Readable: the user's co-op logs (and older B1 solo logs) had opened heads stop drawing ("SkinnedMeshRenderer:
+            // Rendering stopped because the data for mesh '..._deformed_lod0' ... does not match the expected mesh data size
+            // and vertex stride"), in the same millisecond as head hits. Not seen in any self test (2026-12-15), so this is
+            // a guess, not a proven cure: a CPU copy lets Unity rebuild the skinned mesh's data. About 5 MB for all heads.
+            _pack = ZombiesGorePack.Load(path, keepReadable: true);
         }
         catch (Exception exception)
         {
@@ -203,6 +207,7 @@ internal sealed class ZombiesGoreRuntime
             prefab = prefab.Substring(0, cloneSuffix);
         if (pack.TryFind(renderer.sharedMesh.name, prefab, out var head))
         {
+            ZombiesBodyReset.RememberHead(headSkin, lods);
             if (!TrySwapHead(body, lods, head))
                 return false;
         }

@@ -85,6 +85,9 @@ namespace KennerZombies
         /// never moves, not shared over the network, gone once the fire sale ends and it's closed.</summary>
         public bool FireSaleExtra { get; set; }
 
+        /// <summary>The box is flying off to its next spot: from its lift until it lands (a map's box lights flicker meanwhile).</summary>
+        public bool Moving { get; private set; }
+
         /// <summary>Nobody's using it (shut, not spinning, offering or moving).</summary>
         public bool Idle => _state == State.Idle;
 
@@ -207,7 +210,7 @@ namespace KennerZombies
             foreach (BoxGuns.Gun gun in BoxGuns.BoxGunList())
             {
                 // A special wonder weapon the host didn't pick isn't in this box at all, not even in the spin (ZombiesWonder)
-                if (ZombiesWonder.LeftOut(BoxGuns.Template(gun)))
+                if (ZombiesWonder.LeftOut(BoxGuns.Template(gun)) || ZombiesBoxPicks.LeftOut(gun))
                     continue;
                 yield return BoxGuns.MakeModel(gun, m =>
                 {
@@ -532,7 +535,7 @@ namespace KennerZombies
                 if (m.Gun.Id == BoxGuns.MonkeyId)
                     return !ZombiesMonkey.HadThisLife && ZombiesMonkey.Count(Comfort.Common.Singleton<GameWorld>.Instance?.MainPlayer) == 0;
                 string tpl = BoxGuns.Template(m.Gun);
-                if (ZombiesWonder.LeftOut(tpl))
+                if (ZombiesWonder.LeftOut(tpl) || ZombiesBoxPicks.LeftOut(m.Gun))
                     return false;
                 if (tpl == ZombiesAmmo.RaygunId || ZombiesWonder.IsSpecial(tpl))
                     if ((ZombiesWonder.IsSpecial(tpl) && held.Contains(tpl)) || buyerHasOne)
@@ -795,6 +798,7 @@ namespace KennerZombies
             Sound("Disappear");
             yield return new WaitForSeconds(LiftAfterSound);
             float rise = Time.time;
+            Moving = true;
             Play(_box, "leave");
             Sound("ByeBye");
 
@@ -834,6 +838,7 @@ namespace KennerZombies
             int next = RaidTest ? Spot : _forcedNext >= 0 ? _forcedNext : Match != null ? Match.Other(Spot) : ZombiesPlugin.OtherSpot(Spot);
             _forcedNext = -1;
             Spot = next;
+            Moving = false;
             (Vector3 position, Quaternion rotation) at = RaidTest ? (transform.position - Vector3.up * _standLift, transform.rotation) : Match != null ? Match.Place(next) : ZombiesPlugin.SpotPlace(next);
             transform.SetPositionAndRotation(RaidTest ? at.position + Vector3.up * _standLift : Seat(next, at), at.rotation);
             if (!RaidTest)

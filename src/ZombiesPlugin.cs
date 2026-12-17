@@ -33,6 +33,7 @@ namespace KennerZombies
     [BepInDependency("com.kennerz.raygunmk2", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.kennerz.wunderwaffe", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.kennerz.mp40", BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency("com.kennerz.peacekeeper", BepInDependency.DependencyFlags.SoftDependency)]
     // Our map loader (MapLoader.Loader): after SAIN, so it can tell SAIN what zombies maps count as; after the original
     // CustomMapLoader mod when someone has it, so we can leave it the maps it has itself. Neither is needed.
     [BepInDependency("me.sol.sain", BepInDependency.DependencyFlags.SoftDependency)]
@@ -41,7 +42,7 @@ namespace KennerZombies
     {
         public const string PluginGuid = "com.kennerz.zmcore"; // same GUID as the server mod will have (Forge rule)
         public const string PluginName = "Kennerz-ZM_Core";     // Forge rule: "Username-ModName"
-        public const string PluginVersion = "0.3.0";
+        public const string PluginVersion = "0.4.0";
 
         internal static ManualLogSource Log;
 
@@ -86,6 +87,15 @@ namespace KennerZombies
                     if (mp40 != null)
                         mp40.Id = "mp40";
                 });
+            // The Peacekeeper MK2: an ordinary box gun, on in the WEAPONS window until switched off (user, 2026-12-14)
+            if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.kennerz.peacekeeper"))
+                Safely("Peacekeeper", () =>
+                {
+                    ZombiesApi.RegisterBoxWeapon("6a7f3c5e9a11550000000001", "Peacekeeper MK2", false, "6a7f3c5e9a11550000000002");
+                    BoxGuns.Gun peacekeeper = ZombiesApi.Registered.FirstOrDefault(g => (string)g.Base?["tpl"] == "6a7f3c5e9a11550000000001");
+                    if (peacekeeper != null)
+                        peacekeeper.Id = "peacekeeper";
+                });
             ZombiesMapSelect.Patch(harmony);
             ZombiesLogo.Patch(harmony);
             Safely("main menu mode", () => ZombiesMainMenu.Patch(harmony));
@@ -101,6 +111,9 @@ namespace KennerZombies
             Safely("Lab zombie bones", () => ZombiesLabZombie.Patch(harmony));
             Safely("war machine", () => ZombiesWarMachine.Patch(harmony));
             Safely("inertia", () => ZombiesInertia.Patch(harmony));
+            Safely("zombie head overlap", () => ZombiesBotOverlap.Patch(harmony));
+            Safely("player clips", () => ZombiesPlayerClips.Patch(harmony));
+            Safely("quiet zombie arms", () => ZombiesQuietArms.Patch(harmony));
             Safely("controls keys", () => ZombiesControls.Bind(Config));
             Safely("no damage", () => ZombiesNoDamage.Patch(harmony));
             Safely("no gun malfunctions", () => ZombiesNoJams.Patch(harmony));
@@ -131,6 +144,7 @@ namespace KennerZombies
             gameObject.AddComponent<ZombiesMenu>();
             gameObject.AddComponent<ZombiesMenuBackground>();
             gameObject.AddComponent<ZombiesReport>();
+            gameObject.AddComponent<ZombiesCameraReport>();
             gameObject.AddComponent<ZombiesStatsScreen>();
             gameObject.AddComponent<ZombiesFrontEnd>();
             ZombiesMenu.Bind(Config, "10. Zombies menu sounds");
@@ -145,20 +159,33 @@ namespace KennerZombies
             MapEditor.Bind(Config);
             gameObject.AddComponent<Moonlight>();
             Moonlight.Bind(Config, "7. Moonlight");
+            // Rooms take an indoor shade instead of the sky's, and broken pixels stop smearing over the view
+            gameObject.AddComponent<ZombiesIndoorAmbient>();
+            Safely("indoor ambient", () => ZombiesIndoorAmbient.Bind(Config, "7. Moonlight"));
             gameObject.AddComponent<ZombiesLook>();
             // A teammate drinking a perk: their left arm at their side (Perk Beverages' bottle flung it out in third person)
             gameObject.AddComponent<ZombiesDrinkPose>();
             // "Players are waiting for you to ready up!" for a party member still in the menus (user, 2026-11-30)
             gameObject.AddComponent<ZombiesReadyNag>();
+            // Co-op: the host's zombies on a client never thrown into the air by a late snapshot (Fika carries them on)
+            gameObject.AddComponent<ZombiesObservedRise>();
             ZombiesLook.Bind(Config, "8. Rain");
             gameObject.AddComponent<ZombiesExfilHud>();
             Safely("exfil", () => ZombiesExfil.Bind(Config));
             ZombiesReport.Bind(Config, "0. Main menu");
+            ZombiesGrade.Bind(Config, "0. Main menu");
             Safely("invite pop-ups", () => ZombiesParty.Bind(Config, "0. Main menu"));
             Safely("lobby leave question", () => ZombiesParty.Patch(harmony));
             gameObject.AddComponent<RainCycle>();
             RainCycle.Bind(Config, "8. Rain");
             gameObject.AddComponent<PowerLights>();
+            gameObject.AddComponent<MapAmbience>();
+            gameObject.AddComponent<PowerMovers>();
+            gameObject.AddComponent<ZombiesTeleporter>();
+            gameObject.AddComponent<ZombiesLiveCamera>();
+            gameObject.AddComponent<ZombiesTraps>();
+            gameObject.AddComponent<ZombiesOcclusion>();
+            gameObject.AddComponent<ZombiesGrade>();
             PowerLights.Bind(Config, "9. Power (dev)");
             gameObject.AddComponent<ZombiesMatch>();
             ZombiesMatch.Bind(Config, (label, action) =>
@@ -182,6 +209,15 @@ namespace KennerZombies
             Safely("traversals", () => ZombiesTraverse.Bind(Config));
             // Crawlers: blasts from round 10 can take a zombie's legs off
             Safely("crawlers", () => ZombiesCrawlers.Bind(Config));
+            // Hellhound rounds: every 5th round is dogs
+            Safely("dogs", () => ZombiesDogs.Bind(Config));
+            // Zombie bodies animate less often in a crowd, further off (K8, 2026-12-16)
+            Safely("animation level of detail", () =>
+            {
+                ZombiesAnimLod.Bind(Config);
+                StartCoroutine(ZombiesAnimLod.Run());
+            });
+            Safely("nova", () => ZombiesNova.Bind(Config));
             // Headshot gore on zombies
             Safely("zombie gore", () => ZombiesGore.Install(harmony, Config));
             // Throwing physics (War Machine M67s, monkey, grenades) and the dev cheat menu (F7) that tunes them live
@@ -403,8 +439,8 @@ namespace KennerZombies
                 "deletes the one in your hands). The zombies mode will have its own boxes.", null,
                 new ConfigurationManagerAttributes { HideDefaultButton = true, CustomDrawer = _ => Button("Box here (raid)", SpawnRaidBox) }));
             OtherModsGuns = Config.Bind(debug, "Other mods guns in the box", false,
-                "Adds every gun other mods add to the game (found by their models coming from a mod's bundle) to the mystery box, " +
-                "as their default presets. Off by default. Takes effect the next time the box is set out (go back into the hideout).");
+                "Every gun other mods add to the game (found by their models coming from a mod's bundle) starts switched on in the " +
+                "zombies menu's WEAPONS window. Off by default: pick them there one by one. They come as their default presets.");
             OtherModsGuns.SettingChanged += (_, __) => BoxGuns.Reload();
             Config.Bind(debug, "Teddy on the next spin", false, new ConfigDescription(
                 "The next spin brings up the teddy bear, so the box moves to its other spot.", null,
@@ -510,7 +546,7 @@ namespace KennerZombies
             Vector3 flat = Vector3.ProjectOnPlane(camera != null ? camera.transform.forward : body.forward, Vector3.up).normalized;
             Vector3 at = body.position + flat * 2.5f;
             // Onto the ground under that spot
-            if (Physics.Raycast(at + Vector3.up * 1.5f, Vector3.down, out RaycastHit ground, 4f, ~0, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(at + Vector3.up * 1.5f, Vector3.down, out RaycastHit ground, 4f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                 at = ground.point;
             _raidBox = Instantiate(ZombiesAssets.Box()).AddComponent<MysteryBox>();
             _raidBox.Init(0, (at, Quaternion.LookRotation(flat, Vector3.up)));

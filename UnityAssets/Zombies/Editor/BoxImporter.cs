@@ -594,7 +594,12 @@ public static class BoxImporter
     };
 
     public static string[] LookPrefabPaths => Looks.Concat(PowerUps).Select(l => $"{Root}/{l.prefab}.prefab")
-        .Append(RockPrefabPath).Append(MonkeyPrefabPath).Where(File.Exists).ToArray();
+        .Append(RockPrefabPath).Append(MonkeyPrefabPath).Append(HoundPrefabPath).Append(QuadPrefabPath).Concat(TeleporterPrefabPaths).Where(File.Exists).ToArray();
+
+    // Kino's teleporter and its lobby ring for the map kit's teleporter pads and mainframes (ZombiesTeleporter.AddModel):
+    // made in the Kino project (KinoTeleModels.Export) and copied here with their meshes, materials and textures by
+    // Kenner_ZM_AbsoluteCinema/kz_bridge/tele_to_core.py; nothing to import, only to bundle
+    public static readonly string[] TeleporterPrefabPaths = { Root + "/Teleporter/zm_teleporter_pad.prefab", Root + "/Teleporter/zm_teleporter_mainframe.prefab" };
 
     // The original's Cymbal Monkey (wpn_t7_zmb_monkey_bomb_world) with its own cymbal-clapping anim (o_monkey_bomb), converted
     // by C:/Git/99_Tools/cast_to_se.py into Assets/Zombies/Monkey
@@ -634,6 +639,129 @@ public static class BoxImporter
             PrefabUtility.SaveAsPrefabAsset(root, MonkeyPrefabPath);
             AssetDatabase.SaveAssets();
             Debug.Log($"[Zombies] Cymbal monkey prefab saved: {MonkeyPrefabPath} (bounds {mesh.bounds.size} m, centre {mesh.bounds.center})");
+        }
+        finally
+        {
+            Object.DestroyImmediate(root);
+        }
+    }
+
+    // The original's hellhound (c_zom_der_hellhound_fb, Der Riese's, which Kino uses) with BO3's dog anims, converted by
+    // E:/Git/99_tools/cast_to_se.py into Assets/Zombies/Hound (--keep-colour --size 1024)
+    public const string HoundPrefabPath = Root + "/zm_hellhound.prefab";
+    private const string HoundModel = "c_zom_der_hellhound_fb";
+    private static string HoundDir => Path.GetFullPath(Path.Combine(Application.dataPath, "Zombies/Hound"));
+
+    /// <summary>
+    /// Builds zm_hellhound.prefab: the skinned hound with an Animator whose states the plugin (ZombiesDogs) plays by
+    /// name: idle, trot, run (looped), attack, attack_low (once), death_front/back/left/right (once, holding the last
+    /// frame), jump_up, jump_down, leap (once).
+    /// </summary>
+    [MenuItem("Zombies/9. Import hellhound")]
+    public static void ImportHound()
+    {
+        foreach (string dir in new[] { GeneratedDir, TextureDir, MaterialDir })
+            Directory.CreateDirectory(dir);
+        string file = Path.Combine(HoundDir, HoundModel + "_LOD0.semodel");
+        if (!File.Exists(file))
+        {
+            Debug.LogError($"[Zombies] No hellhound model at {file}");
+            return;
+        }
+        SEModel model = SEModel.Load(file);
+        Debug.Log($"[Zombies] Hellhound: {model.Bones.Count} bones, {model.Meshes.Count} meshes, {model.Materials.Count} materials");
+        var root = new GameObject("zm_hellhound");
+        try
+        {
+            Transform[] bones = BuildSkeleton(model, root.transform);
+            Mesh mesh = BuildModel(model, HoundDir, bones, root.transform, "zm_hellhound_mesh");
+            AnimatorController controller = BuildController("zm_hellhound", model, bones, root.transform, new[]
+            {
+                ("idle", "ai_zombie_base_dog_idle", ClipMode.Loop),
+                ("trot", "ai_zombie_base_dog_trot", ClipMode.Loop),
+                ("run", "ai_zombie_base_dog_run", ClipMode.Loop),
+                ("attack", "ai_zombie_base_dog_run_attack", ClipMode.OneShot),
+                ("attack_low", "ai_zombie_base_dog_run_attack_low", ClipMode.OneShot),
+                ("death_front", "ai_zombie_base_dog_death_front", ClipMode.OneShot),
+                ("death_back", "ai_zombie_base_dog_death_hit_back", ClipMode.OneShot),
+                ("death_left", "ai_zombie_base_dog_death_hit_left", ClipMode.OneShot),
+                ("death_right", "ai_zombie_base_dog_death_hit_right", ClipMode.OneShot),
+                ("jump_up", "ai_zombie_base_dog_traverse_up_48", ClipMode.OneShot),
+                ("jump_down", "ai_zombie_base_dog_traverse_down_96", ClipMode.OneShot),
+                ("leap", "ai_zombie_base_dog_run_jump_256", ClipMode.OneShot),
+            }, Path.Combine(HoundDir, "anims"));
+            AddAnimator(root, controller);
+            AssetDatabase.DeleteAsset(HoundPrefabPath);
+            PrefabUtility.SaveAsPrefabAsset(root, HoundPrefabPath);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[Zombies] Hellhound prefab saved: {HoundPrefabPath} (bounds {mesh.bounds.size} m, centre {mesh.bounds.center})");
+        }
+        finally
+        {
+            Object.DestroyImmediate(root);
+        }
+    }
+
+    // Kino's Nova 6 crawler (BO3 "quad", user 2026-12-12): GrayWolf's c_zom_dlchd_kino_quad_body+head cast and 16
+    // retargeted anims, converted by 99_Tools/cast_to_se.py into Assets/Zombies/Quad
+    public const string QuadPrefabPath = Root + "/zm_quad.prefab";
+    private const string QuadModel = "c_zom_dlchd_kino_quad_body+c_zom_dlchd_kino_quad_head";
+    private static string QuadDir => Path.GetFullPath(Path.Combine(Application.dataPath, "Zombies/Quad"));
+
+    /// <summary>
+    /// The Nova 6 crawler as a prefab like the hellhound: its skeleton, skinned mesh and an Animator with idle, crawl,
+    /// run, sprint (loops), attack, attack_2, attack_double, death, death_2, death_3, jump_down (128), wall_jump_off,
+    /// mantle, wall (crawl_sprint_wall, a loop), ceiling_drop (Kino's jump_down_72) and wall_intro (Kino's
+    /// crawl_sprint_wall_intro_hd_wall: down a wall from a ceiling hole) once.
+    /// </summary>
+    [MenuItem("Zombies/10. Import Nova 6 crawler")]
+    public static void ImportQuad()
+    {
+        foreach (string dir in new[] { GeneratedDir, TextureDir, MaterialDir })
+            Directory.CreateDirectory(dir);
+        string file = Path.Combine(QuadDir, QuadModel + "_LOD0.semodel");
+        if (!File.Exists(file))
+        {
+            Debug.LogError($"[Zombies] No Nova 6 crawler model at {file}");
+            return;
+        }
+        SEModel model = SEModel.Load(file);
+        Debug.Log($"[Zombies] Nova 6 crawler: {model.Bones.Count} bones, {model.Meshes.Count} meshes, {model.Materials.Count} materials");
+        var root = new GameObject("zm_quad");
+        try
+        {
+            Transform[] bones = BuildSkeleton(model, root.transform);
+            Mesh mesh = BuildModel(model, QuadDir, bones, root.transform, "zm_quad_mesh");
+            const string a = "rtrg_ai_zm_dlc5_";
+            AnimatorController controller = BuildController("zm_quad", model, bones, root.transform, new[]
+            {
+                ("idle", a + "quad_idle", ClipMode.Loop),
+                ("crawl", a + "quad_crawl", ClipMode.Loop),
+                ("run", a + "quad_crawl_run", ClipMode.Loop),
+                ("sprint", a + "quad_crawl_sprint", ClipMode.Loop),
+                ("attack", a + "quad_attack", ClipMode.OneShot),
+                ("attack_2", a + "quad_attack_2", ClipMode.OneShot),
+                ("attack_double", a + "quad_attack_double", ClipMode.OneShot),
+                // Played through, holding the last frame (OneShot: no transition out). HoldLastFrame kept only the last
+                // frame: a snap to the dead pose (user, 2026-12-13: "they just clip to a death pose")
+                ("death", a + "quad_death", ClipMode.OneShot),
+                ("death_2", a + "quad_death_2", ClipMode.OneShot),
+                ("death_3", a + "quad_death_3", ClipMode.OneShot),
+                ("death_4", a + "quad_death_4", ClipMode.OneShot),
+                ("death_5", a + "quad_death_5", ClipMode.OneShot),
+                ("death_6", a + "quad_death_6", ClipMode.OneShot),
+                ("jump_down", a + "quad_jump_down_128", ClipMode.OneShot),
+                ("wall_jump_off", a + "quad_wall_jump_off", ClipMode.OneShot),
+                ("mantle", a + "quad_mantle_over_36", ClipMode.OneShot),
+                ("wall", a + "quad_crawl_sprint_wall", ClipMode.Loop),
+                ("ceiling_drop", a + "hd_theater_quad_jump_down_72", ClipMode.OneShot),
+                ("wall_intro", a + "hd_theater_quad_crawl_sprint_wall_intro_hd_wall", ClipMode.OneShot),
+            }, Path.Combine(QuadDir, "anims"));
+            AddAnimator(root, controller);
+            AssetDatabase.DeleteAsset(QuadPrefabPath);
+            PrefabUtility.SaveAsPrefabAsset(root, QuadPrefabPath);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[Zombies] Nova 6 crawler prefab saved: {QuadPrefabPath} (bounds {mesh.bounds.size} m, centre {mesh.bounds.center})");
         }
         finally
         {
@@ -1007,7 +1135,9 @@ public static class BoxImporter
         Texture2D albedo = null;
         if (diffuse != null)
         {
-            albedo = Vibrant(ImportTexture(diffuse, TextureImporterType.Default, true));
+            // The power switch keeps its pictures as they are: brightened, its rust read far redder than the original's
+            Texture2D raw = ImportTexture(diffuse, TextureImporterType.Default, true);
+            albedo = se.Name.Contains("pswitch") ? raw : Vibrant(raw);
             mat.SetTexture("_MainTex", albedo);
             mat.color = Color.white;
         }
@@ -1042,6 +1172,8 @@ public static class BoxImporter
 
         mat.DisableKeyword("_EMISSION");
         mat.SetColor("_EmissionColor", Color.black);
+        if (se.Name.Contains("pswitch"))
+            PowerSwitchMaterial(mat, se.Name, modelDir);
         // The question marks: the original's are a soft glowing "?" (its shape in the alpha of qmark_bg_c; the trim's four "?"s
         // are white on black). Drawn see-through ("Fade", which the game renders) and glowing warm yellow
         if (se.Name.Contains("qmark"))
@@ -1085,7 +1217,27 @@ public static class BoxImporter
             EditorUtility.SetDirty(mat);
             return mat;
         }
-        // Rope, the bear's fur and the hay (a decal) have see-through gaps
+        // The hellhound: its invisible_mesh (BO3's hidden helper geometry) draws nothing; its eyes glow fire-orange
+        if (se.Name.Contains("invisible"))
+        {
+            mat.SetTexture("_MainTex", null);
+            mat.color = new Color(1f, 1f, 1f, 0f);
+            mat.SetFloat("_Mode", 1f);
+            mat.SetFloat("_Cutoff", 1f);
+            mat.SetOverrideTag("RenderType", "TransparentCutout");
+            mat.EnableKeyword("_ALPHATEST_ON");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.AlphaTest;
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+        if (se.Name.Contains("hound_eye_glow"))
+        {
+            mat.SetTexture("_EmissionMap", albedo);
+            mat.SetColor("_EmissionColor", new Color(3f, 1.2f, 0.2f));
+            mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+            mat.EnableKeyword("_EMISSION");
+        }
+        // Rope, the bear's fur, the hellhound's fur cards and the hay (a decal) have see-through gaps
         if ((se.Name.Contains("rope") || se.Name.Contains("fur") || se.Name.Contains("hay")) && albedo != null)
         {
             mat.SetFloat("_Mode", 1f);
@@ -1096,6 +1248,136 @@ public static class BoxImporter
         }
         EditorUtility.SetDirty(mat);
         return mat;
+    }
+
+    /// <summary>
+    /// The power switch's fix-ups (2026-12-06; the user saw white parts in game). The brass plate's picture came out of the
+    /// export plain white, so it gets an aged brass picture (brass tint over the glass picture's grime) and a metal's shine.
+    /// The gauge glass came out solid dark over the dials: it is drawn mostly see-through ("Fade", which the game renders)
+    /// and glossy. The bulbs read cold blue-white under the sky: clear-ish warm glass, like the original's.
+    /// </summary>
+    private static void PowerSwitchMaterial(Material mat, string name, string modelDir)
+    {
+        if (name.EndsWith("_brass"))
+        {
+            // Aged copper (user, 2026-12-07: "the metal parts on the power box arent copper theyre like gold now and just
+            // bright shiny not textured"): one even brass shine (spec 0.5 0.38 0.18, gloss 0.5) over a gold picture read
+            // as plain polished gold once the map's lighting came up. Now the colour and the shine both carry the grime
+            // and the plate's own baked shading (its _o map), and the shine is copper, weaker and duller.
+            string grime = FindBySuffix(Path.Combine(modelDir, "_images", "mtl_p7_zm_moo_pswitch_glass"), "_c.png");
+            string shade = FindBySuffix(Path.Combine(modelDir, "_images", "mtl_p7_zm_moo_pswitch_body_brass"), "_o.png");
+            Texture2D copper = grime != null ? AgedBrass(grime, shade, false) : null;
+            Texture2D shine = grime != null ? AgedBrass(grime, shade, true) : null;
+            mat.SetTexture("_MainTex", copper);
+            mat.color = copper != null ? Color.white : BrassColour;
+            mat.SetTexture("_SpecGlossMap", shine);
+            if (shine != null)
+                mat.EnableKeyword("_SPECGLOSSMAP");
+            else
+                mat.DisableKeyword("_SPECGLOSSMAP");
+            mat.SetColor("_SpecColor", CopperShine);
+            mat.SetFloat("_Glossiness", 0.35f);
+            mat.SetFloat("_GlossMapScale", 1f);
+        }
+        else if (name.EndsWith("_glass"))
+        {
+            mat.color = new Color(0.6f, 0.62f, 0.65f, 0.22f);
+            mat.SetTexture("_SpecGlossMap", null);
+            mat.DisableKeyword("_SPECGLOSSMAP");
+            mat.SetColor("_SpecColor", new Color(0.3f, 0.3f, 0.3f));
+            mat.SetFloat("_Glossiness", 0.85f);
+            mat.SetFloat("_Mode", 2f);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            mat.SetInt("_ZWrite", 0);
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        }
+        else if (name.EndsWith("_bulb"))
+        {
+            mat.color = new Color(0.95f, 0.85f, 0.65f, 0.55f);
+            mat.SetTexture("_SpecGlossMap", null);
+            mat.DisableKeyword("_SPECGLOSSMAP");
+            mat.SetColor("_SpecColor", new Color(0.35f, 0.35f, 0.35f));
+            mat.SetFloat("_Glossiness", 0.8f);
+            mat.SetFloat("_Mode", 2f);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            mat.SetInt("_ZWrite", 0);
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        }
+    }
+
+    // Aged copper (the old brass was 0.36 0.27 0.12); its shine is a weak copper
+    private static readonly Color BrassColour = new Color(0.48f, 0.26f, 0.14f);
+    private static readonly Color CopperShine = new Color(0.26f, 0.15f, 0.09f);
+
+    /// <summary>
+    /// The plate's aged copper pictures: the colour (shine false) or the Standard shader's specular map (shine true: rgb the
+    /// copper shine, alpha the gloss). Both darker where the grime picture is dark and in the plate's own baked shading
+    /// (shade, its _o map, same UVs), so the plate keeps its rivets, edges and recesses. The grime is the glass picture's.
+    /// </summary>
+    private static Texture2D AgedBrass(string grimeSource, string shadeSource, bool shine)
+    {
+        string assetPath = $"{TextureDir}/mtl_p7_zm_moo_pswitch_body_{(shine ? "copper_sg" : "copper_aged")}.png";
+        if (Stale(assetPath, grimeSource))
+        {
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+            tex.LoadImage(File.ReadAllBytes(grimeSource));
+            Color[] pixels = tex.GetPixels();
+            int w = tex.width, h = tex.height;
+            Color[] shading = null;
+            int sw = 0, sh = 0;
+            if (shadeSource != null)
+            {
+                var st = new Texture2D(2, 2, TextureFormat.RGBA32, false, false);
+                st.LoadImage(File.ReadAllBytes(shadeSource));
+                shading = st.GetPixels();
+                sw = st.width;
+                sh = st.height;
+                Object.DestroyImmediate(st);
+            }
+            float lo = 1f, hi = 0f;
+            foreach (Color c in pixels)
+            {
+                lo = Mathf.Min(lo, c.grayscale);
+                hi = Mathf.Max(hi, c.grayscale);
+            }
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                float t = hi > lo ? (pixels[i].grayscale - lo) / (hi - lo) : 0.5f;
+                float ao = 1f;
+                if (shading != null)
+                {
+                    int x = i % w * sw / w, y = i / w * sh / h;
+                    ao = Mathf.Lerp(0.35f, 1f, shading[y * sw + x].grayscale);
+                }
+                Color o;
+                if (shine)
+                {
+                    o = CopperShine * Mathf.Lerp(0.35f, 1.1f, t) * ao;
+                    o.a = Mathf.Lerp(0.15f, 0.45f, t) * ao;
+                }
+                else
+                {
+                    o = BrassColour * Mathf.Lerp(0.45f, 1.4f, t) * ao;
+                    o.a = 1f;
+                }
+                pixels[i] = o;
+            }
+            tex.SetPixels(pixels);
+            File.WriteAllBytes(assetPath, tex.EncodeToPNG());
+            Object.DestroyImmediate(tex);
+            AssetDatabase.ImportAsset(assetPath);
+        }
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
     }
 
     // Warm yellow (the user, 2026-11-01)

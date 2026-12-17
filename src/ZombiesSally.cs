@@ -107,12 +107,26 @@ namespace KennerZombies
                 if (Comfort.Common.Singleton<Systems.Effects.Effects>.Instantiated && look != null)
                     Comfort.Common.Singleton<Systems.Effects.Effects>.Instance.EmitGrenade(look, at + normal * 0.05f, normal, 1f);
                 ZombiesShells.SallyBlast(at, weapon);
+                Bang(at);
                 ZombiesDebug.Log($"Sally: point-blank shell set off at {at} (it hadn't gone off)");
             }
             catch (Exception e)
             {
                 ZombiesDebug.Log($"Sally backstop: {e.Message}");
             }
+        }
+
+        // Its bang (user, 2026-12-07: "explosive sally makes no explosion sound now???"): the small effect it shows
+        // (big_round_impact_explosive, the 12.7 explosive round's) was silent in game, so BO3's grenade
+        // explosion plays there, F12 "Zombies"; once per shell (the game's explosion and the point-blank backstop)
+        private static float _lastBang = -10f;
+
+        private static void Bang(Vector3 at)
+        {
+            if (ZombiesNet.Headless || Time.time - _lastBang < 0.1f)
+                return;
+            _lastBang = Time.time;
+            ZombiesSounds.At("zm_sally_blast_#", at, 1f, 60f);
         }
 
         // The small explosion Sally shows (user, 2026-11-27: "sally explosions too big visibly"): the F12 pick, else the
@@ -218,10 +232,18 @@ namespace KennerZombies
             _hitWeapon = null;
         }
 
-        private static void Smaller(ref IExplosiveItem grenadeItem)
+        private static void Smaller(ref IExplosiveItem grenadeItem, object[] __args)
         {
             if (_inShot && _sally)
+            {
                 _lastBoom = Time.time;
+                foreach (object a in __args)
+                    if (a is Vector3 at)
+                    {
+                        Bang(at);
+                        break;
+                    }
+            }
             if (_inShot && _sally && grenadeItem != null && !(grenadeItem is Scaled))
                 grenadeItem = new Scaled(grenadeItem, BlastScale);
         }

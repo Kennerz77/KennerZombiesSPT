@@ -50,6 +50,10 @@ namespace KennerZombies
             // The host's wonder weapon picks and ANY NUMBER (ZombiesWonder)
             [JsonProperty("wonder")] public List<string> Wonder = new List<string>();
             [JsonProperty("wonderAny")] public bool WonderAny;
+            // The host's box weapons (ZombiesBoxPicks): the ones switched off, the found modded ones switched on, CHEAT MODE
+            [JsonProperty("boxOff")] public List<string> BoxOff = new List<string>();
+            [JsonProperty("boxOn")] public List<string> BoxOn = new List<string>();
+            [JsonProperty("boxCheat")] public bool BoxCheat;
             [JsonProperty("countdown")] public double Countdown = -1;
             // The Fika match to join: a headless's profile id when a headless hosts, else empty (= the leader's id)
             [JsonProperty("fikaMatch")] public string FikaMatch;
@@ -834,6 +838,9 @@ namespace KennerZombies
                 // and its wonder weapon picks, for everyone's lobby card and their boxes
                 body["wonder"] = ZombiesWonder.MyPicks;
                 body["wonderAny"] = ZombiesWonder.MyAny;
+                body["boxOff"] = ZombiesBoxPicks.MyOff;
+                body["boxOn"] = ZombiesBoxPicks.MyOn;
+                body["boxCheat"] = ZombiesBoxPicks.MyCheat;
             }
             // This player's statistics, sent up whenever there's a new match in them (others can open them)
             try

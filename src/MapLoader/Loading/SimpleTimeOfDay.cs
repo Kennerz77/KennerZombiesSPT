@@ -34,6 +34,22 @@ namespace KennerZombies.MapLoader.Loading
         {
             if (!MapRegistry.IsCustomScene(__instance.gameObject.scene) || __instance.GetComponent<SimpleTimeOfDay>() != null)
                 return;
+            // EFT reads the sky's sun (LightSource) as soon as the player's camera is made: a map whose sun is gone throws
+            // there and the raid never starts, stuck on the loading screen (Absolute Cinema, 2026-12-05). A plain sun keeps
+            // it going; the time of day turns it like the authored one.
+            if (__instance.LightSource == null)
+            {
+                var go = new GameObject("Sun (SPZombies)");
+                go.transform.SetParent(__instance.transform, false);
+                go.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+                var sun = go.AddComponent<Light>();
+                sun.type = LightType.Directional;
+                sun.color = new Color(1f, 0.796f, 0.6f);
+                sun.intensity = 1.2f;
+                sun.shadows = LightShadows.Soft;
+                __instance.LightSource = sun;
+                Loader.Log.LogWarning($"Simple time of day on {__instance.name}: the map's sky has no sun, a plain one was added (rebuild the map with the Map Kit to fix it)");
+            }
             var time = __instance.GetComponent<TOD_Time>();
             var driver = __instance.gameObject.AddComponent<SimpleTimeOfDay>();
             driver.Freeze = time != null && time.LockCurrentTime;

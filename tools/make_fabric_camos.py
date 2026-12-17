@@ -88,7 +88,8 @@ def spandex():
     # A faint knit only (user, 2026-11-28: in a match it read as "a bumpy glossed texture")
     base = surf.normal_map(norm01(h), 0.35)
     # Glitter: round specks (2.5-5 px: at 1-2.5 a speck was under half a millimetre on a gun, never seen), each its own tilt (20-45 degrees, any way) so each glints at its own angle
-    count = int(size * size * 0.0009)
+    # More of them (user, 2026-12-08: "add more sparkle bits to spandex"): 2.5 times the 2026-11-28 count
+    count = int(size * size * 0.00225)
     ys = rng.integers(0, size, count)
     xs = rng.integers(0, size, count)
     rad = rng.uniform(3.0, 6.0, count)

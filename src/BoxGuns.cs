@@ -24,6 +24,8 @@ namespace KennerZombies
         {
             public string Id, Name, Role;
             public JObject Base, Pap;
+            /// <summary>Another mod's gun: registered by it (ZombiesApi), or only found by its model (then <see cref="Found"/> too).</summary>
+            public bool Modded, Found;
             /// <summary>A gun without a logged build (another mod's): made from its template's default preset.</summary>
             public string PresetTemplate;
         }
@@ -39,10 +41,16 @@ namespace KennerZombies
 
         private static List<Gun> _guns;
 
-        /// <summary>The box's guns (role box or box_wonder), read once.</summary>
-        public static List<Gun> BoxGunList()
+        /// <summary>The box's guns as picked (ZombiesBoxPicks): all of them but the modded ones only found and not switched on.</summary>
+        public static List<Gun> BoxGunList() => AllGuns().Where(g => !g.Found || !ZombiesBoxPicks.LeftOut(g)).ToList();
+
+        // Whether the guns other mods add have been looked for (the game's templates are there from the main menu on)
+        private static bool _looked;
+
+        /// <summary>Every gun the box could hold (role box or box_wonder, wall guns marked inBox, and other mods' guns), read once.</summary>
+        public static List<Gun> AllGuns()
         {
-            if (_guns != null)
+            if (_guns != null && (_looked || Singleton<ItemFactory>.Instance?.ItemTemplates == null))
                 return _guns;
             _guns = new List<Gun>();
             string path = Path.Combine(ZombiesPlugin.Dir, "box_builds.json");
@@ -51,7 +59,7 @@ namespace KennerZombies
                 foreach (JObject o in JArray.Parse(File.ReadAllText(path)).OfType<JObject>())
                 {
                     string role = (string)o["role"];
-                    if (role != "box" && role != "box_wonder")
+                    if (role != "box" && role != "box_wonder" && (bool?)o["inBox"] != true)
                         continue;
                     _guns.Add(new Gun { Id = (string)o["id"], Name = (string)o["name"], Role = role, Base = o["base"] as JObject, Pap = o["pap"] as JObject });
                 }
@@ -64,11 +72,14 @@ namespace KennerZombies
             // The original's Cymbal Monkey: a box offer like a gun, taking it fills the tactical slots (ZombiesMonkey)
             _guns.Add(new Gun { Id = MonkeyId, Name = "Cymbal Monkey", Role = "box_wonder", PresetTemplate = null,
                 Base = new JObject { ["tpl"] = ZombiesMonkey.Template } });
-            // Guns other mods registered through ZombiesApi, and (F12, off by default) every other mod's gun found
+            // Guns other mods registered through ZombiesApi, and every other mod's gun found (out of the box until the player
+            // switches them on in the menu's WEAPONS window, or F12 "Other mods guns in the box")
             foreach (Gun gun in ZombiesApi.Registered)
                 if (_guns.All(g => Template(g) != Template(gun)))
                     _guns.Add(gun);
-            if (ZombiesPlugin.OtherModsGuns.Value)
+            var templates = Singleton<ItemFactory>.Instance?.ItemTemplates;
+            _looked = templates != null;
+            if (_looked)
             {
                 int found = 0;
                 foreach (Gun gun in ZombiesApi.DetectModdedWeapons())
@@ -77,11 +88,10 @@ namespace KennerZombies
                         _guns.Add(gun);
                         found++;
                     }
-                ZombiesPlugin.Log.LogInfo($"Mystery box: {found} guns from other mods added");
+                ZombiesPlugin.Log.LogInfo($"Mystery box: {found} guns from other mods found");
             }
             // Guns whose item isn't in this game (an optional mod not installed: the Thundergun is in box_builds.json but
             // its mod is optional since 0.2.0) are left out, or the box failed to make them
-            var templates = Singleton<ItemFactory>.Instance?.ItemTemplates;
             if (templates != null)
             {
                 int before = _guns.Count;
@@ -115,7 +125,11 @@ namespace KennerZombies
         public static string Template(Gun gun) => gun.PresetTemplate ?? (string)gun.Base?["tpl"];
 
         /// <summary>Forgets the list, so the next box set out reads it again (F12 changes, newly registered guns).</summary>
-        public static void Reload() => _guns = null;
+        public static void Reload()
+        {
+            _guns = null;
+            _looked = false;
+        }
 
         /// <summary>The gun's item: its logged build, or its default preset for another mod's gun.</summary>
         public static Item BuildItem(Gun gun) =>
@@ -313,13 +327,19 @@ namespace KennerZombies
             return new Model { Gun = gun, Go = go, Align = align, Centre = centre };
         }
 
-        public static Bounds VisibleBounds(GameObject go) => WorldBounds(go);
+        public static Bounds VisibleBounds(GameObject go) => WorldBounds(go, true);
+
+        /// <summary>
+        /// The visible model with skinned meshes measured in their bind pose (the mesh's own bounds), as the map kit's
+        /// previews measure them: a map model sized and stood that way lands where the kit showed it.
+        /// </summary>
+        public static Bounds BindPoseBounds(GameObject go) => WorldBounds(go, false);
 
         /// <summary>
         /// The visible model only, measured from its meshes themselves (renderer bounds can be stale on a model just
         /// moved, or cover LODs and effects that aren't drawn): active, enabled meshes, the nearest LOD only.
         /// </summary>
-        private static Bounds WorldBounds(GameObject go)
+        private static Bounds WorldBounds(GameObject go, bool posed = true)
         {
             var skip = new HashSet<Renderer>();
             foreach (LODGroup group in go.GetComponentsInChildren<LODGroup>(false))
@@ -350,11 +370,11 @@ namespace KennerZombies
                 // A skinned mesh's vertices sit where its bones put them, not in its bind pose under the renderer: that box
                 // came out far too big and off to one side (the M67: 4x the grenade, its wall buy left inside the wall,
                 // user 2026-11-29). Its posed shape, baked, in the renderer's space
-                if (r is SkinnedMeshRenderer skinned)
+                if (posed && r is SkinnedMeshRenderer skinned)
                 {
-                    Bounds? posed = PosedBounds(skinned);
-                    if (posed.HasValue)
-                        local = posed.Value;
+                    Bounds? baked = PosedBounds(skinned);
+                    if (baked.HasValue)
+                        local = baked.Value;
                 }
                 Matrix4x4 m = r.transform.localToWorldMatrix;
                 for (int c = 0; c < 8; c++)

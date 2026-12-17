@@ -103,16 +103,24 @@ namespace KennerZombies
                 // Kino der Toten's power switch (zombies.bundle), about 1 m tall
                 case MapEditor.Kind.PowerSwitch:
                 case MapEditor.Kind.ExfilActivator:
-                    SetModel(ZombiesAssets.Model("zm_power_switch"), 0.17f, Quaternion.identity);
+                    SetModel(ZombiesAssets.Model("zm_power_switch"), 0.17f, Quaternion.identity, true);
                     break;
                 case MapEditor.Kind.Window:
-                    SetModel(ZombiesAssets.Model("zm_window"), 1f, Quaternion.identity);
+                    SetModel(ZombiesAssets.Model("zm_window"), 1f, Quaternion.identity, true);
                     break;
                 // The blue 115 rock (zombies.bundle), glowing and humming with PaP's own rock glow
                 case MapEditor.Kind.Rock:
-                    SetModel(ZombiesAssets.Model("zm_rock_115"), 1f, Quaternion.identity);
+                    SetModel(ZombiesAssets.Model("zm_rock_115"), 1f, Quaternion.identity, true);
                     if (_model != null)
                         ZombiesRock.Glow(_model.gameObject, Entry.What != "lore");
+                    break;
+                // A map kit teleporter pad or mainframe with Kino's look (zombies.bundle): shown as made, its pivot on the
+                // spot (its size is the stand/look box, not the model's); in a match ZombiesTeleporter places it
+                case MapEditor.Kind.TeleporterPad:
+                case MapEditor.Kind.TeleporterMainframe:
+                    string teleModel = ZombiesTeleporter.ModelName(Entry);
+                    if (teleModel != null)
+                        SetModel(ZombiesAssets.Model(teleModel), 1f, Quaternion.identity);
                     break;
                 // Lore lightning: live in the editor too, to see it; its marker box only in the editor
                 case MapEditor.Kind.Lightning:
@@ -248,7 +256,12 @@ namespace KennerZombies
         {
             Vector3 size = Size;
             transform.SetPositionAndRotation(MapEditor.Pos(Entry), MapEditor.Rotation(Entry));
-            if (_model != null)
+            if (_model != null && (Entry.Type == MapEditor.Kind.TeleporterPad || Entry.Type == MapEditor.Kind.TeleporterMainframe))
+            {
+                _model.localScale = Vector3.one * (Scale * _baseScale);
+                _model.localPosition = Vector3.zero;
+            }
+            else if (_model != null)
             {
                 Vector3 k = Entry.Size != null
                     ? new Vector3(size.x / _natural.x, size.y / _natural.y, size.z / _natural.z)
@@ -546,17 +559,21 @@ namespace KennerZombies
             }
         }
 
-        private void SetModel(GameObject prefab, float baseScale, Quaternion turn)
+        // bindPose: the core bundle's map models (the power switch, window, rock) are measured as the map kit's previews
+        // measure them, skinned meshes in their bind pose; measured posed, the power switch stood off its marker, forward
+        // of where the kit showed it (user, 2026-12-06: "power box seems to scale right, but still moves forwards when
+        // built in game")
+        private void SetModel(GameObject prefab, float baseScale, Quaternion turn, bool bindPose = false)
         {
             if (prefab == null)
                 return;
             GameObject go = Instantiate(prefab);
             Strip(go);
-            Adopt(go.transform, baseScale, turn);
+            Adopt(go.transform, baseScale, turn, bindPose);
         }
 
         /// <summary>Hangs a model under this object and measures it (with this object unturned at the origin).</summary>
-        private void Adopt(Transform model, float baseScale, Quaternion turn)
+        private void Adopt(Transform model, float baseScale, Quaternion turn, bool bindPose = false)
         {
             Vector3 position = transform.position;
             Quaternion rotation = transform.rotation;
@@ -565,7 +582,7 @@ namespace KennerZombies
             model.localPosition = Vector3.zero;
             model.localRotation = turn;
             model.localScale = Vector3.one * baseScale;
-            Bounds b = BoxGuns.VisibleBounds(model.gameObject);
+            Bounds b = bindPose ? BoxGuns.BindPoseBounds(model.gameObject) : BoxGuns.VisibleBounds(model.gameObject);
             transform.SetPositionAndRotation(position, rotation);
             _model = model;
             _drawn = null;

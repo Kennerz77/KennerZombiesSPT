@@ -486,7 +486,7 @@ namespace KennerZombies
                 // PLAY asks SOLO or a lobby (user, 2026-11-30), which freed a place for WEAPON MASTERY
                 ("Play", OpenPlay),
                 ("Weapon mastery", () => ZombiesStatsScreen.ShowMastery()),
-                ("Wonder weapons", OpenWonderWindow),
+                ("Weapons", OpenWeaponsWindow),
                 // Dr. K's Lab (user, 2026-11-26): where Dr. K points are spent
                 ("Dr. K's Lab", () => ZombiesLabPage.Show()),
                 ("Customise", () => ZombiesStatsScreen.ShowCustomise()),
@@ -504,7 +504,7 @@ namespace KennerZombies
             for (int i = 0; i < items.Length; i++)
             {
                 ZButton b = ZombiesUi.Button(_menu, "Button " + items[i].label, items[i].label, 30f, items[i].click, true);
-                // Nine buttons now (WONDER WEAPONS, DR. K'S LAB): closer together and a little smaller
+                // Nine buttons now (WEAPONS, DR. K'S LAB): closer together and a little smaller
                 ((RectTransform)b.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(70f, -340f - i * MenuStep), new Vector2(470f, 60f));
                 if (i == 0)
                     _play = b;
@@ -516,7 +516,7 @@ namespace KennerZombies
             _noMap.gameObject.SetActive(false);
             _menuWonder = ZombiesUi.Text(_menu, "WonderPicks", "", 21f, ZombiesUi.Dim, TextAlignmentOptions.Left);
             _menuWonder.enableWordWrapping = true;
-            ((RectTransform)_menuWonder.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -340f - 2 * MenuStep), new Vector2(560f, 64f));
+            ((RectTransform)_menuWonder.transform).Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(560f, -340f - 2 * MenuStep), new Vector2(620f, 64f));
             // The player's Dr. K points, top right over the social list (user, 2026-11-26)
             RectTransform badge = ZombiesUi.PanelWithShadow(_menu, "DrKPoints");
             badge.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-30f, -190f), new Vector2(445f, 96f));
@@ -580,7 +580,7 @@ namespace KennerZombies
             }
             // What SOLO's box will hold (a lobby uses its host's)
             string picks = ZombiesWonder.Describe(ZombiesWonder.MyPicks, ZombiesWonder.MyAny).Replace(", ", "  ·  ")
-                           + (ZombiesWonder.MyAny ? $"\n<color=#{ColorUtility.ToHtmlStringRGB(ZombiesUi.NotReady)}>ANY NUMBER: {ZombiesWonder.AnyNumberCut * 100f:0}% LESS DR. K POINTS</color>" : "");
+                           + "\n" + ZombiesBoxPicks.Describe() + CutWords(ZombiesWonder.MyAny, ZombiesBoxPicks.MyCheat);
             if (picks != _menuWonderShown)
             {
                 _menuWonderShown = picks;
@@ -597,7 +597,7 @@ namespace KennerZombies
             _lobbyCard.Root.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -40f), new Vector2(630f, 545f));
 
             _changeMap = LobbyButton(0, "Change map", OpenMapWindow);
-            _lobbyWonder = new WonderPanel(_lobby, new Vector2(630f, 150f), OpenWonderWindow);
+            _lobbyWonder = new WonderPanel(_lobby, new Vector2(630f, 150f), OpenWeaponsWindow);
             _lobbyWonder.Root.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(40f, -765f), new Vector2(630f, 150f));
             LobbyButton(1, "Zombies settings", () => ZombiesControls.OpenPage());
             LobbyButton(2, "Game settings", () => ZombiesMainMenu.Menu?.Click(EMenuType.Settings));
@@ -2074,23 +2074,82 @@ namespace KennerZombies
             return t;
         }
 
-        private void OpenWonderWindow()
+        /// <summary>What a match with these costs, in red: "  CHEAT MODE: ..." or "  ANY NUMBER: ..."; nothing without either.</summary>
+        private static string CutWords(bool any, bool cheat) =>
+            !any && !cheat ? "" : $"  <color=#{ColorUtility.ToHtmlStringRGB(ZombiesUi.NotReady)}>"
+                + (cheat ? $"CHEAT MODE: {ZombiesBoxPicks.CheatCut * 100f:0}% LESS DR. K POINTS" : $"ANY NUMBER: {ZombiesWonder.AnyNumberCut * 100f:0}% LESS DR. K POINTS") + "</color>";
+
+        // The page the WEAPONS window was last on
+        private static int _weaponsTab;
+
+        /// <summary>
+        /// WEAPONS (user, 2026-12-14: "change out the wonder weapons tab for Weapons - in there we need a tab for selected wonder
+        /// weapons and one for detected modded guns excluding wonder weapons ... let players also in there choose their box
+        /// weapons"): three pages, and CHEAT MODE under them all.
+        /// </summary>
+        private void OpenWeaponsWindow()
         {
             if (ZombiesParty.Mine != null && !ZombiesParty.IsHost)
                 return;
-            List<ZombiesWonder.Special> specials = ZombiesWonder.Installed;
             RectTransform m = OpenModal("wonder", null, 0.65f);
             ZombiesUi.Sound("open");
-            // A card a gun, the Ray Gun's first (always in), four to a row in a box that scrolls when there are more (user,
-            // 2026-11-30: "this menu could be larger ... with more wonderweapons ... a scroll wheel if needed")
-            const float cw = 300f, ch = 360f, gap = 20f, viewH = ch + 24f;
-            const int perRow = 4;
-            float width = perRow * cw + (perRow - 1) * gap + 90f;
-            RectTransform w = Window(m, "WONDER WEAPONS", new Vector2(width, 128f + viewH + 150f));
-            TextMeshProUGUI head = ZombiesUi.Text(w, "Head", $"The Ray Gun is always in the box. Pick up to {ZombiesWonder.MaxPicks} more.", 22f, ZombiesUi.Dim, TextAlignmentOptions.Center);
-            head.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -84f), new Vector2(width - 60f, 32f));
-            RectTransform view = ZombiesUi.Rect(w, "Guns");
-            view.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f), new Vector2(width - 50f, viewH));
+            const float viewH = 384f, top = 188f;
+            const float width = 1350f;
+            RectTransform w = Window(m, "WEAPONS", new Vector2(width, top + viewH + 190f));
+            var tabs = new ZButton[3];
+            TextMeshProUGUI head = ZombiesUi.Text(w, "Head", "", 21f, ZombiesUi.Dim, TextAlignmentOptions.Center);
+            head.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -148f), new Vector2(width - 60f, 32f));
+            RectTransform page = null;
+            ZButton cheat = null;
+            void Show(int tab)
+            {
+                _weaponsTab = tab;
+                for (int i = 0; i < tabs.Length; i++)
+                    tabs[i].Selected = i == tab;
+                if (page != null)
+                    Destroy(page.gameObject);
+                page = ZombiesUi.Rect(w, "Page");
+                page.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -top), new Vector2(width, viewH + 74f));
+                if (tab == 0)
+                    WonderPage(page, width, viewH, head);
+                else
+                    GunsPage(page, width, viewH, head, tab == 1);
+            }
+            string[] names = { "Wonder weapons", "Modded guns", "Box weapons" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                int n = i;
+                tabs[i] = ZombiesUi.Button(w, "Tab " + names[i], names[i], 22f, () => Show(n));
+                tabs[i].ClickSound = "toggle";
+                ((RectTransform)tabs[i].transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2((i - 1) * 400f, -84f), new Vector2(384f, 52f));
+            }
+            void CheatLabel()
+            {
+                cheat.Selected = ZombiesBoxPicks.MyCheat;
+                cheat.SetLabel(ZombiesBoxPicks.MyCheat ? $"Cheat mode: ON  (no challenges, {ZombiesBoxPicks.CheatCut * 100f:0}% less Dr. K points)" : "Cheat mode: OFF");
+            }
+            cheat = ZombiesUi.Button(w, "Cheat mode", "", 22f, () =>
+            {
+                ZombiesBoxPicks.SetCheat(!ZombiesBoxPicks.MyCheat);
+                if (ZombiesBoxPicks.MyCheat)
+                    ZombiesParty.Toast($"Cheat mode: as few box weapons as you like. No challenge or weapon mastery progress, and everyone gets {ZombiesBoxPicks.CheatCut * 100f:0}% less Dr. K points.");
+                CheatLabel();
+                Show(_weaponsTab);
+            });
+            cheat.ClickSound = "toggle";
+            ((RectTransform)cheat.transform).Place(new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(34f, 24f), new Vector2(760f, 56f));
+            ZButton done = ZombiesUi.Button(w, "Done", "Done", 24f, () => CloseModal(true));
+            done.ClickSound = "back";
+            ((RectTransform)done.transform).Place(new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-34f, 24f), new Vector2(320f, 56f));
+            CheatLabel();
+            Show(Mathf.Clamp(_weaponsTab, 0, 2));
+        }
+
+        // The box that scrolls, with a grid of cards in it
+        private static RectTransform CardGrid(RectTransform page, float width, float viewH, Vector2 cell, float gap, int perRow, out RectTransform view)
+        {
+            view = ZombiesUi.Rect(page, "Guns");
+            view.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(width - 50f, viewH));
             view.gameObject.AddComponent<RectMask2D>();
             view.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0f);
             RectTransform grid = ZombiesUi.Rect(view, "Grid");
@@ -2099,7 +2158,7 @@ namespace KennerZombies
             grid.pivot = new Vector2(0.5f, 1f);
             grid.offsetMin = grid.offsetMax = Vector2.zero;
             var layout = grid.gameObject.AddComponent<GridLayoutGroup>();
-            layout.cellSize = new Vector2(cw, ch);
+            layout.cellSize = cell;
             layout.spacing = new Vector2(gap, gap);
             layout.padding = new RectOffset(4, 4, 8, 8);
             layout.childAlignment = TextAnchor.UpperCenter;
@@ -2112,6 +2171,82 @@ namespace KennerZombies
             scroll.horizontal = false;
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.scrollSensitivity = 40f;
+            return grid;
+        }
+
+        // ----- MODDED GUNS and BOX WEAPONS: a card a gun, click to put it in the box or take it out -----
+
+        private void GunsPage(RectTransform page, float width, float viewH, TextMeshProUGUI head, bool modded)
+        {
+            List<BoxGuns.Gun> guns = modded ? ZombiesBoxPicks.Modded : ZombiesBoxPicks.Base;
+            const float cw = 236f, ch = 172f;
+            RectTransform grid = CardGrid(page, width, viewH, new Vector2(cw, ch), 18f, 5, out RectTransform view);
+            var rows = new List<(BoxGuns.Gun gun, ZButton b, Image pic, TextMeshProUGUI state, Image tick)>();
+            void Refresh()
+            {
+                int on = 0;
+                foreach (var (gun, b, pic, state, tick) in rows)
+                {
+                    bool ticked = ZombiesBoxPicks.IsOn(gun);
+                    if (ticked)
+                        on++;
+                    b.Selected = ticked;
+                    tick.enabled = ticked;
+                    state.text = ticked ? "IN THE BOX" : "CLICK TO ADD";
+                    state.color = ticked ? ZombiesUi.Ready : ZombiesUi.Dim;
+                    pic.color = ticked ? Color.white : new Color(0.55f, 0.55f, 0.55f, 0.9f);
+                }
+                int all = ZombiesBoxPicks.OnCount;
+                string least = ZombiesBoxPicks.MyCheat ? "" : $" At least {ZombiesBoxPicks.MinGuns} stay in.";
+                head.text = modded
+                    ? guns.Count == 0 ? "No guns from other mods found." : $"Guns other mods add: {on} of {guns.Count} in the box. {all} weapons in all.{least}"
+                    : $"{on} of {guns.Count} of the mode's own guns in the box. {all} weapons in all.{least}";
+            }
+            foreach (BoxGuns.Gun g in guns)
+            {
+                BoxGuns.Gun gun = g;
+                ZButton b = ZombiesUi.Button(grid, "Gun " + gun.Id, "", 20f, () =>
+                {
+                    ZombiesUi.Sound(ZombiesBoxPicks.Toggle(gun) ? "toggle" : "denied");
+                    Refresh();
+                });
+                b.ClickSound = null;
+                Image pic = ZombiesUi.Img(b.transform, "Picture", null, Color.white, false);
+                pic.raycastTarget = false;
+                pic.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -10f), new Vector2(cw - 24f, 92f));
+                b.gameObject.AddComponent<ZombiesGunCard>().Init(gun, view, pic);
+                TextMeshProUGUI title = ZombiesUi.Text(b.transform, "Name", gun.Name.ToUpperInvariant(), 20f, ZombiesUi.Ink, TextAlignmentOptions.Center, true, 1f);
+                title.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -106f), new Vector2(cw - 16f, 28f));
+                TextMeshProUGUI state = ZombiesUi.Text(b.transform, "State", "", 16f, ZombiesUi.Dim, TextAlignmentOptions.Center, true, 1f);
+                state.rectTransform.Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 10f), new Vector2(cw - 16f, 24f));
+                Image tick = ZombiesUi.Img(b.transform, "Tick", ZombiesUi.Dot, ZombiesUi.Ready, false);
+                tick.raycastTarget = false;
+                tick.rectTransform.Place(new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-10f, -10f), new Vector2(15f, 15f));
+                rows.Add((gun, b, pic, state, tick));
+            }
+            if (guns.Count > 0)
+                for (int i = 0; i < 2; i++)
+                {
+                    bool on = i == 0;
+                    ZButton b = ZombiesUi.Button(page, on ? "All on" : "All off", on ? "All on" : "All off", 20f, () =>
+                    {
+                        ZombiesBoxPicks.SetAll(guns, on);
+                        Refresh();
+                    });
+                    b.ClickSound = "toggle";
+                    ((RectTransform)b.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(on ? -135f : 135f, -viewH - 14f), new Vector2(250f, 50f));
+                }
+            Refresh();
+        }
+
+        private void WonderPage(RectTransform w, float width, float viewH, TextMeshProUGUI head)
+        {
+            List<ZombiesWonder.Special> specials = ZombiesWonder.Installed;
+            head.text = $"The Ray Gun is always in the box. Pick up to {ZombiesWonder.MaxPicks} more.";
+            // A card a gun, the Ray Gun's first (always in), four to a row in a box that scrolls when there are more (user,
+            // 2026-11-30: "this menu could be larger ... with more wonderweapons ... a scroll wheel if needed")
+            const float cw = 300f, ch = 360f;
+            RectTransform grid = CardGrid(w, width, viewH, new Vector2(cw, ch), 20f, 4, out _);
             var rows = new List<(ZombiesWonder.Special s, ZButton b, RawImage pic, TextMeshProUGUI state, Image tick)>();
             ZButton any = null;
             void Refresh()
@@ -2204,16 +2339,13 @@ namespace KennerZombies
                 Refresh();
             });
             any.ClickSound = "toggle";
-            ((RectTransform)any.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f - viewH - 18f), new Vector2(620f, 56f));
+            ((RectTransform)any.transform).Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -viewH - 14f), new Vector2(620f, 50f));
             if (specials.Count == 0)
             {
                 TextMeshProUGUI none = ZombiesUi.Text(w, "None", "No other wonder weapon mods are installed.", 20f, ZombiesUi.Faint, TextAlignmentOptions.Center);
-                none.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -124f - viewH - 18f), new Vector2(660f, 30f));
+                none.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -viewH - 14f), new Vector2(660f, 30f));
                 any.gameObject.SetActive(false);
             }
-            ZButton done = ZombiesUi.Button(w, "Done", "Done", 24f, () => CloseModal(true));
-            done.ClickSound = "back";
-            ((RectTransform)done.transform).Place(new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 24f), new Vector2(320f, 56f));
             Refresh();
         }
 
@@ -2266,7 +2398,7 @@ namespace KennerZombies
             }
         }
 
-        // ---------- The wonder weapons panel: which ones this match's box holds ----------
+        // ---------- The weapons panel: which wonder weapons this match's box holds, and how many others ----------
 
         private class WonderPanel
         {
@@ -2279,7 +2411,7 @@ namespace KennerZombies
             {
                 Root = ZombiesUi.PanelWithShadow(parent, "WonderWeapons");
                 Root.sizeDelta = size;
-                TextMeshProUGUI title = ZombiesUi.Text(Root, "Title", "WONDER WEAPONS", 20f, ZombiesUi.Gold, TextAlignmentOptions.Left, true, 2f);
+                TextMeshProUGUI title = ZombiesUi.Text(Root, "Title", "WEAPONS", 20f, ZombiesUi.Gold, TextAlignmentOptions.Left, true, 2f);
                 title.rectTransform.Place(new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(26f, -12f), new Vector2(size.x - 220f, 30f));
                 _list = ZombiesUi.Text(Root, "List", "", 23f, ZombiesUi.Ink, TextAlignmentOptions.TopLeft);
                 _list.enableWordWrapping = true;
@@ -2298,14 +2430,17 @@ namespace KennerZombies
 
             public void Set(List<string> picks, bool any, bool canChange)
             {
-                bool others = ZombiesWonder.Installed.Count > 0;
-                _change?.gameObject.SetActive(canChange && others);
-                string key = string.Join(",", picks) + any + canChange + others;
+                bool others = ZombiesWonder.Installed.Count > 0, cheat = ZombiesBoxPicks.ShownCheat;
+                _change?.gameObject.SetActive(canChange);
+                string box = ZombiesBoxPicks.Describe();
+                string key = string.Join(",", picks) + any + canChange + others + cheat + box;
                 if (key == _shown)
                     return;
                 _shown = key;
-                _list.text = ZombiesWonder.Describe(picks, any).Replace(", ", "  ·  ");
-                _note.text = any
+                _list.text = ZombiesWonder.Describe(picks, any).Replace(", ", "  ·  ") + "\n" + box;
+                _note.text = cheat
+                    ? $"<color=#{ColorUtility.ToHtmlStringRGB(ZombiesUi.NotReady)}>CHEAT MODE: NO CHALLENGES, {ZombiesBoxPicks.CheatCut * 100f:0}% LESS DR. K POINTS FOR EVERYONE</color>"
+                    : any
                     ? $"<color=#{ColorUtility.ToHtmlStringRGB(ZombiesUi.NotReady)}>ANY NUMBER: {ZombiesWonder.AnyNumberCut * 100f:0}% LESS DR. K POINTS FOR EVERYONE</color>"
                     : others ? (canChange ? $"The Ray Gun is always in. Pick up to {ZombiesWonder.MaxPicks} more."
                         : ZombiesParty.Mine != null && !ZombiesParty.Solo ? "Chosen by the host. One of each per team (Ray Gun: one each)."

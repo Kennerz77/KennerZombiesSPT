@@ -43,7 +43,13 @@ namespace KennerZombies
             MatchFile = config.Bind(section, "Match log file", true, new ConfigDescription(
                 "Each zombies match writes its own log to plugins\\Kennerz_ZM_Core\\logs (our mods' lines and every game error, timed).",
                 null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 99 }));
-            WatchHands = config.Bind(section, "Log hands, gun and reloads", true, new ConfigDescription(
+            // Off in release builds too: a line on every hand change and two on every reload (2026-12-17, user's B1 log)
+#if RELEASE
+            const bool watchHandsDefault = false;
+#else
+            const bool watchHandsDefault = true;
+#endif
+            WatchHands = config.Bind(section, "Log hands, gun and reloads", watchHandsDefault, new ConfigDescription(
                 "Writes what's in your hands as it changes, your gun's mag and chamber, and every reload (and why one was refused).",
                 null, new ZombiesPlugin.ConfigurationManagerAttributes { Order = 98 }));
             // Off in release builds (a hidden entry goes back to its default there): a line every few seconds in every

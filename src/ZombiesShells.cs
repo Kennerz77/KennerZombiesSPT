@@ -27,7 +27,7 @@ namespace KennerZombies
         // The M203's blast reach (m): further than the other shells' 7 m (user, 2026-11-13)
         private const float UbglRadius = 9.5f;
 
-        private static ConfigEntry<float> _wmNear, _wmPapNear, _ubglNear, _sallyNear, _far, _raySplash, _rayReach;
+        private static ConfigEntry<float> _wmNear, _wmPapNear, _ubglNear, _ubglShare, _sallyNear, _far, _raySplash, _rayReach;
         private static bool _applying;
 
         public static void Bind(ConfigFile config, string s)
@@ -37,6 +37,9 @@ namespace KennerZombies
             _wmNear = config.Bind(s, "War Machine blast close", 450f, D("The War Machine: damage right by the blast (fades to the edge value).", 80));
             _wmPapNear = config.Bind(s, "War Machine (PaP) blast close", 900f, D("Pack-a-Punched War Machine.", 79));
             _ubglNear = config.Bind(s, "M203 (PaP M16) blast close", 600f, D("The Pack-a-Punched M16's grenade launcher.", 78));
+            _ubglShare = config.Bind(s, "M203 (PaP M16) share of zombie health", 1.3f, new ConfigDescription(
+                "The M203's blast close does at least this many times the round's full zombie health (1.3: kills within about 4 m, hurts to 9.5 m). 0: only the number above.",
+                new AcceptableValueRange<float>(0f, 5f), new ZombiesPlugin.ConfigurationManagerAttributes { Order = 78 }));
             _sallyNear = config.Bind(s, "Sally (PaP M1911) blast close", 900f, D("Mustang & Sally's shell (its blast is smaller, 60% of the reach).", 77));
             _rayReach = config.Bind(s, "Ray Gun splash reach (m)", 4.5f, new ConfigDescription("How far the Ray Gun's splash reaches (the cell's own blast is 2.5 m; past it zombies take the outer splash, fading out).",
                 new AcceptableValueRange<float>(2.5f, 10f), new ZombiesPlugin.ConfigurationManagerAttributes { Order = 75 }));
@@ -145,7 +148,8 @@ namespace KennerZombies
                     bool pap = ZombiesPaP.Infused(originalWeaponItem);
                     if (pap)
                     {
-                        near = _wmPapNear?.Value ?? 900f;
+                        // Never under the plain one's round bonus (which passed 900 from round 6)
+                        near = Mathf.Max(_wmPapNear?.Value ?? 900f, ZombiesHealth.GrenadeNear * 1.5f);
                         radius = ZombiesThrowTuning.Get(ZombiesThrowTuning.WmPapReach, 5f);
                         what = "War Machine (PaP)";
                     }
@@ -166,7 +170,10 @@ namespace KennerZombies
                 }
                 else
                 {
-                    near = _ubglNear?.Value ?? 600f;
+                    // Keeps up with the rounds (user, 2026-12-14: "weak dmg wise": 600 to a round 23 zombie's 3,608):
+                    // at least this share of a zombie's full health close, over a third of it at the edge
+                    near = Mathf.Max(_ubglNear?.Value ?? 600f, ZombiesHealth.Full * (_ubglShare?.Value ?? 1.3f));
+                    far = near * 0.3f;
                     radius = UbglRadius;
                     what = "M203";
                 }

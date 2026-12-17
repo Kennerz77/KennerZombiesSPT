@@ -131,14 +131,13 @@ namespace KennerZombies
             s.loop = loop;
             s.playOnAwake = false;
             s.enabled = true;
-            // The jingle carried right across the map with the prefab's own range (user, 2026-11-09): the machines' range
-            if (name == "Audio_Jingle")
-            {
-                s.spatialBlend = 1f;
-                s.rolloffMode = AudioRolloffMode.Linear;
-                s.minDistance = 1f;
-                s.maxDistance = ZombiesMachineAudio.JingleRange;
-            }
+            // The jingle carried right across the map with the prefab's own range (user, 2026-11-09): the machines' range.
+            // The rest (the hum, the churn) kept the prefab's long range and carried through the walls into the next room
+            // (user, 2026-12-05): the perk machines' hum range for them (walls also muffle them, ZombiesOcclusion)
+            s.spatialBlend = 1f;
+            s.rolloffMode = AudioRolloffMode.Linear;
+            s.minDistance = 1f;
+            s.maxDistance = name == "Audio_Jingle" ? ZombiesMachineAudio.JingleRange : Mathf.Max(ZombiesMachineAudio.HumRange, 9f);
             _baseVolume[s] = s.volume;
             return s;
         }
@@ -372,7 +371,19 @@ namespace KennerZombies
 
         private void Buy(Player me, Weapon held, bool sallySwitch = false)
         {
-            if (_state != State.Idle || !ZombiesMatch.Spend(sallySwitch ? RepackPrice : PriceNow))
+            // The gun in the hands now, not the one the prompt was made for: a weapon switched while looking at the
+            // machine fed the first one in (player report, 2026-12-08). A plain upgrade takes the gun now held if it
+            // can be upgraded; a re-pack (its own price and choice) only the gun it was offered for
+            if (_state != State.Idle)
+                return;
+            Weapon now = me?.HandsController?.Item as Weapon;
+            if (now != held)
+            {
+                if (now == null || sallySwitch || Infused(now) || ZombiesDowned.Mine != ZombiesDowned.State.Up)
+                    return;
+                held = now;
+            }
+            if (!ZombiesMatch.Spend(sallySwitch ? RepackPrice : PriceNow))
                 return;
             _sallySwitch = _repack = sallySwitch;
             _paid = sallySwitch ? RepackPrice : PriceNow;
@@ -388,10 +399,17 @@ namespace KennerZombies
         {
             // Never under a running reload (ZombiesHands)
             yield return ZombiesHands.Settle(me, "Pack-a-Punch");
-            me.SetEmptyHands(_ => { });
-            float until = Time.time + 3f;
-            while (Time.time < until && !(me.HandsController is Player.EmptyHandsController))
-                yield return null;
+            // Never out of its slot while still in the hands (ZombiesHands.PutAway, as the box does). A plain put-away with a
+            // 3 s wait took the gun anyway: an RSh-12 Pack-a-Punched right after its reload never answered the put-away,
+            // was pulled from the hands that still held it, and the hands stayed stuck (player report, 2026-12-03)
+            var away = new ZombiesHands.Outcome();
+            yield return ZombiesHands.PutAway(me, $"the {held.LocalizedName()} going into Pack-a-Punch", away);
+            if (!away.Empty)
+            {
+                ZombiesPlugin.Log.LogWarning($"Zombies PaP: the hands never let go of the {held.LocalizedName()}: it stays, points back");
+                GiveUp(me);
+                yield break;
+            }
             if (ZombiesPlugin.CurrentPlayer(out GamePlayerOwner owner, out _))
                 try
                 {
@@ -413,9 +431,7 @@ namespace KennerZombies
                 ZombiesPlugin.Log.LogWarning($"Zombies PaP: couldn't take the {held.LocalizedName()}: {removed.Error}");
                 ZombiesAmmo.KeepFor(held, false);
                 ZombiesNet.PaPUse(Key, 1, null);
-                ZombiesMatch.AddPoints(_paid);
-                _state = State.Idle;
-                ZombiesPerks.Rearm(me);
+                GiveUp(me);
                 yield break;
             }
             ZombiesItems.Removed(me.InventoryController, removed, held);
@@ -424,6 +440,16 @@ namespace KennerZombies
             ZombiesPlugin.Log.LogInfo($"Zombies PaP: {held.LocalizedName()} in");
             ZombiesVox.Say("pap_wait", 0.6f, 10f);
             yield return ChurnIt();
+        }
+
+        // The gun never went in: points back, the machine free, the gun back out if the hands were left empty
+        private void GiveUp(Player me)
+        {
+            ZombiesMatch.AddPoints(_paid);
+            if (ZombiesMatch.Active && !_repack)
+                ZombiesStats.Mine.PaPs--;
+            _state = State.Idle;
+            ZombiesPerks.Rearm(me);
         }
 
         // The PaP mod's sequence: sting and crunch, flag up, the gun in on the take anim, working (rollers fast, the

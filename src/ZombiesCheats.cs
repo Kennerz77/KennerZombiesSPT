@@ -584,6 +584,10 @@ namespace KennerZombies
                 yield return ZombiesMonkey.Give(me);
                 yield break;
             }
+            // Pack-a-Punched: its upgrade build, as the machine makes it (the M16's carries the M203: the menu's PaP M16
+            // came without its launcher, 2026-12-15 self test)
+            if (pap && gun.PresetTemplate == null && gun.Pap?["tpl"] != null)
+                gun = new BoxGuns.Gun { Id = gun.Id, Name = gun.Name, Role = gun.Role, Base = gun.Pap, Pap = gun.Pap };
             string tpl = BoxGuns.Template(gun);
             yield return BoxGive.Give(gun, me);
             if (!pap)

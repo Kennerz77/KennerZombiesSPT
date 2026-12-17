@@ -24,6 +24,7 @@ namespace KennerZombies
             public GameObject Root;
             public Light[] Lights;
             public float[] Intensity;
+            public Renderer[] Glows;   // its glowing materials (the sign): dark too until the power is on
             public bool PaP;
         }
 
@@ -51,6 +52,11 @@ namespace KennerZombies
                 var m = new Machine { Root = v.gameObject, Lights = lights, Intensity = lights.Select(l => l.intensity).ToArray(), PaP = v.Entry.Type == MapEditor.Kind.PackAPunch };
                 foreach (Light l in lights)
                     l.enabled = false;
+                // The sign's glow as well, not only its lights (user, 2026-12-05: "double tap or perks seem lit despite
+                // power being off")
+                m.Glows = v.GetComponentsInChildren<Renderer>(true)
+                    .Where(r => r.sharedMaterials.Any(mt => mt != null && mt.HasProperty("_EmissionColor"))).ToArray();
+                SetGlow(m, false);
                 Machines.Add(m);
             }
             if (_powerOn == null)
@@ -113,6 +119,8 @@ namespace KennerZombies
             for (int i = 0; i < Machines.Count; i++)
                 host.StartCoroutine(WakeMachine(Machines[i], 0.6f + i * 0.35f));
             OpenZb013Door();
+            // Kino: the crawlers' screech, and the theatre's ceilings come down (ZombiesNova)
+            ZombiesNova.PowerOn();
         }
 
         /// <summary>
@@ -125,6 +133,7 @@ namespace KennerZombies
             foreach (Machine m in Machines)
                 host.StartCoroutine(WakeNow(m));
             OpenZb013Door();
+            ZombiesNova.PowerOn(true);
         }
 
         private static IEnumerator WakeNow(Machine m)
@@ -135,6 +144,7 @@ namespace KennerZombies
                     m.Lights[i].enabled = true;
                     m.Lights[i].intensity = m.Intensity[i];
                 }
+            SetGlow(m, true);
             float until = Time.time + 10f;
             while (_hum == null && Time.time < until)
                 yield return null;
@@ -221,6 +231,23 @@ namespace KennerZombies
         }
 
         // A machine comes to life: its lights stutter on, then it hums
+        private static MaterialPropertyBlock _dark;
+
+        // A machine's glowing materials dark (a block over their emission) or as they are
+        private static void SetGlow(Machine m, bool on)
+        {
+            if (m.Glows == null)
+                return;
+            if (_dark == null)
+            {
+                _dark = new MaterialPropertyBlock();
+                _dark.SetColor("_EmissionColor", Color.black);
+            }
+            foreach (Renderer r in m.Glows)
+                if (r != null)
+                    r.SetPropertyBlock(on ? null : _dark);
+        }
+
         private static IEnumerator WakeMachine(Machine m, float delay)
         {
             yield return new WaitForSeconds(delay);
@@ -235,11 +262,13 @@ namespace KennerZombies
                         m.Lights[i].enabled = true;
                         m.Lights[i].intensity = on ? m.Intensity[i] : m.Intensity[i] * 0.15f;
                     }
+                SetGlow(m, on);
                 yield return new WaitForSeconds(UnityEngine.Random.Range(0.04f, 0.14f));
             }
             for (int i = 0; i < m.Lights.Length; i++)
                 if (m.Lights[i] != null)
                     m.Lights[i].intensity = m.Intensity[i];
+            SetGlow(m, true);
             Hum(m);
         }
 

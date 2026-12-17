@@ -610,9 +610,58 @@ namespace KennerZombies
             }
         }
 
+        // EFT holds the walking speed you last set, not its share of the most you can do: a quicker most (Stamin-Up, the
+        // match's own speed) did nothing to the walk until the speed was next changed (user, 2026-12-14). Set again in step
+        private static float _walkFactor = 1f;
+        private static MovementContext _walkOf;
+
+        private static void TickWalk(Player me)
+        {
+            MovementContext move = me?.MovementContext;
+            if (move == null)
+                return;
+            if (!ReferenceEquals(move, _walkOf))
+            {
+                // A new body (a new raid): it starts at EFT's own speed
+                _walkOf = move;
+                _walkFactor = 1f;
+            }
+            float now = ZombiesMatch.Active ? ZombiesStamina.SpeedSetting * ZombiesPerkTree.Walk : 1f;
+            if (Mathf.Abs(now - _walkFactor) < 0.001f || move.IsSprintEnabled)
+                return;
+            float speed = move.CharacterMovementSpeed * now / Mathf.Max(0.1f, _walkFactor);
+            _walkFactor = now;
+            move.SetCharacterMovementSpeed(speed);
+            ZombiesDebug.Log($"walk: now {move.CharacterMovementSpeed:0.00} of {move.MaxSpeed:0.00} (x{now:0.00})");
+        }
+
+        // The M203's reload clip doesn't play at EFT's reload speed (4.2 s a shot whatever Speed Cola did: user, 2026-12-14),
+        // so the hands themselves play quicker while it reloads. The speed goes back after
+        private const float LauncherReloadPlay = 1.8f, LauncherReloadSpeedCola = 1.6f;
+        private static Animator _launcherHands;
+
+        private static void TickLauncherReload(Player me)
+        {
+            bool on = ZombiesMatch.Active && me?.HandsController is Player.FirearmController fc
+                      && fc.CurrentOperation is Player.FirearmController.LauncherReload && fc.ControllerGameObject != null;
+            if (!on)
+            {
+                if (_launcherHands != null)
+                    _launcherHands.speed = 1f;
+                _launcherHands = null;
+                return;
+            }
+            if (_launcherHands == null)
+                _launcherHands = me.HandsController.ControllerGameObject.GetComponentInChildren<Animator>();
+            if (_launcherHands != null)
+                _launcherHands.speed = LauncherReloadPlay * (Has("speed") ? LauncherReloadSpeedCola : 1f);
+        }
+
         public static void Tick(Player me)
         {
             TickTeamHands();
+            TickWalk(me);
+            TickLauncherReload(me);
             var hands = me?.HandsController;
             // The Ray Gun is a wonder weapon: only with Double Tap's All Guns Blazing (ZombiesPerkTree.FireRate)
             bool on = ZombiesMatch.Active && hands?.Item != null && ZombiesPerkTree.FireRate(hands.Item, DoubleTapRate) > 1f
@@ -679,7 +728,7 @@ namespace KennerZombies
             if (!ZombiesMatch.Active || Me == null || !ReferenceEquals(Me.MovementContext, __instance))
                 return;
             // Everyone a little quicker in zombies (F12 "Player speed x"), Stamin-Up on top
-            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Walk * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor;
+            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Walk * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor * ZombiesTrapFeel.MoveFactor;
         }
 
         // Stamin-Up: sprinting faster too
@@ -687,7 +736,7 @@ namespace KennerZombies
         {
             if (!ZombiesMatch.Active || Me == null || !ReferenceEquals(Me.Physical, __instance))
                 return;
-            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Sprint * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor;
+            __result *= ZombiesStamina.PlayerSpeed * ZombiesPerkTree.Sprint * ZombiesPerkTree.BurstSpeed * ZombiesSwipe.MoveFactor * ZombiesTrapFeel.MoveFactor;
         }
 
         /// <summary>

@@ -27,6 +27,9 @@ namespace KennerZombies
 
         private static ConfigEntry<float> _speed, _refill;
 
+        /// <summary>F12's "Player speed x" on its own (no winding).</summary>
+        public static float SpeedSetting => _speed?.Value ?? 1.15f;
+
         /// <summary>Everyone's walk/sprint speed factor in a match (ZombiesPerks' speed postfixes), winded after a bunny hop.</summary>
         public static float PlayerSpeed => (_speed?.Value ?? 1.15f) * Winded;
 

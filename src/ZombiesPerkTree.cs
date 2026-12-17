@@ -299,7 +299,9 @@ namespace KennerZombies
 
         // ---------- Stamin-Up ----------
 
-        public static float Walk => ZombiesMatch.Active && ZombiesPerks.Has("stamin") ? 1.07f : 1f;
+        // 1.07 -> 1.2 (user, 2026-12-14: "stamin up should make walking quicker too"): EFT's walk tops out at 1, a match's
+        // own walk is 0.72 to 0.82 of that (by Strength), so this reaches nearly the top of it
+        public static float Walk => ZombiesMatch.Active && ZombiesPerks.Has("stamin") ? 1.2f : 1f;
 
         public static float Sprint => !ZombiesMatch.Active || !ZombiesPerks.Has("stamin") ? 1f
             : 1.07f * (On("stamin", "stamin_t1") ? 1.05f : 1f) * (On("stamin", "stamin_capb") ? 1.12f : 1f);
@@ -595,10 +597,15 @@ namespace KennerZombies
                 return;
             try
             {
+                ZombiesProfile.ProbeStart();
                 TickAim(me);
+                ZombiesProfile.Probe("Perk tree: aim");
                 TickHotSwap(me);
+                ZombiesProfile.Probe("Perk tree: hot swap");
                 TickNeverEmpty(me);
+                ZombiesProfile.Probe("Perk tree: never empty");
                 TickFall(me);
+                ZombiesProfile.Probe("Perk tree: fall");
             }
             catch (System.Exception e)
             {

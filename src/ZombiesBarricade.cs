@@ -242,7 +242,9 @@ namespace KennerZombies
             if (b == null)
                 return false;
             b.Up = false;
-            ZombiesSounds.At("zm_board_snap_#", b.T.position, 0.9f);
+            // Heard near the barrier only: at the default 25 m a dressing room's tearing carried onto the main stage
+            // (user, 2026-12-05: "it should only be heard right next to its dressing room barrier")
+            ZombiesSounds.At("zm_board_snap_#", b.T.position, 0.9f, 12f);
             StartCoroutine(Fall(b));
             if (ZombiesNet.IsHost)
                 ZombiesNet.Boards(Entry, BoardsUp);
@@ -328,32 +330,66 @@ namespace KennerZombies
         /// <summary>Carpenter: every barricade's boards back at once.</summary>
         public static void RepairAll()
         {
-            // One whole barricade at a time (the user, 2026-11-08), nearest the player first: its boards fly in one
-            // after another, each slammed and nailed, then the next barricade
             ZombiesPlugin.Instance.StartCoroutine(RepairInTurn());
         }
 
-        private const float CarpenterBoardGap = 0.18f, CarpenterBarricadeGap = 0.35f;
+        // User, 2026-12-13: "carpenter should be quicker to get barriers back up and do a few at a time", and a hitch when
+        // it was grabbed on Kino ("barriers in the culled area should just be back in a full state"). Every board flew
+        // with five sounds of its own, one barricade after another (2026-11-08). Now: those further than 25 m are simply
+        // whole again (no flight, no sound); the near ones three at a time, nearest first, their boards in quick turn
+        private const float CarpenterBoardGap = 0.1f, CarpenterBarricadeGap = 0.15f, CarpenterNear = 25f;
+        private const int CarpenterAtOnce = 3;
 
         private static IEnumerator RepairInTurn()
         {
             Vector3 me = Singleton<GameWorld>.Instance?.MainPlayer?.Transform.position ?? Vector3.zero;
-            foreach (ZombiesBarricade b in All.Where(x => x != null && x._boards.Any(o => !o.Up))
-                         .OrderBy(x => Vector3.Distance(x.transform.position, me)).ToList())
+            var broken = All.Where(x => x != null && x._boards.Any(o => !o.Up))
+                .OrderBy(x => Vector3.Distance(x.transform.position, me)).ToList();
+            var near = new List<ZombiesBarricade>();
+            foreach (ZombiesBarricade b in broken)
             {
-                if (b == null || !ZombiesMatch.Active)
-                    continue;
-                foreach (Board board in b._boards.Where(x => !x.Up).ToList())
+                if (Vector3.Distance(b.transform.position, me) <= CarpenterNear)
                 {
-                    if (b == null)
-                        break;
-                    board.Up = true;
-                    b.StartCoroutine(b.Fly(board, true));
-                    if (ZombiesNet.IsHost)
-                        ZombiesNet.Boards(b.Entry, b.BoardsUp);
-                    yield return new WaitForSeconds(CarpenterBoardGap);
+                    near.Add(b);
+                    continue;
                 }
-                yield return new WaitForSeconds(FlySeconds + CarpenterBarricadeGap);
+                foreach (Board board in b._boards)
+                    if (!board.Up)
+                    {
+                        board.Up = true;
+                        board.T.gameObject.SetActive(true);
+                        board.T.localPosition = board.Pos;
+                        board.T.localRotation = board.Rot;
+                    }
+                if (ZombiesNet.IsHost)
+                    ZombiesNet.Boards(b.Entry, b.BoardsUp);
+            }
+            for (int i = 0; i < near.Count; i += CarpenterAtOnce)
+            {
+                if (!ZombiesMatch.Active)
+                    yield break;
+                int most = 0;
+                for (int j = i; j < Mathf.Min(near.Count, i + CarpenterAtOnce); j++)
+                    if (near[j] != null)
+                    {
+                        int n = near[j]._boards.Count(o => !o.Up);
+                        most = Mathf.Max(most, n);
+                        near[j].StartCoroutine(near[j].RepairOne());
+                    }
+                yield return new WaitForSeconds(most * CarpenterBoardGap + FlySeconds + CarpenterBarricadeGap);
+            }
+        }
+
+        // One barricade's boards, flown in one after another
+        private IEnumerator RepairOne()
+        {
+            foreach (Board board in _boards.Where(x => !x.Up).ToList())
+            {
+                board.Up = true;
+                StartCoroutine(Fly(board, true));
+                if (ZombiesNet.IsHost)
+                    ZombiesNet.Boards(Entry, BoardsUp);
+                yield return new WaitForSeconds(CarpenterBoardGap);
             }
         }
 

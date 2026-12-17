@@ -15,7 +15,7 @@ namespace KennerZombies
     /// Call it once your item exists (e.g. from your plugin's Awake or Start). The gun comes out of the box as its
     /// template's default preset (attachments included), with a full mag of its default ammo. Soft-depend on
     /// "com.kennerz.zmcore" (BepInDependency with SoftDependency) and only call this when it's loaded.
-    /// The F12 switch "Other mods guns in the box" (off by default) adds every modded gun without any call.
+    /// Every other modded gun is found without any call, and the player can switch it on in the menu's WEAPONS window.
     /// </summary>
     public static class ZombiesApi
     {
@@ -69,6 +69,7 @@ namespace KennerZombies
                 Id = "api_" + templateId,
                 Name = displayName ?? templateId,
                 Role = wonderWeapon ? "box_wonder" : "box",
+                Modded = true,
                 PresetTemplate = string.IsNullOrEmpty(magazineTemplateId) ? templateId : null,
             };
             if (!string.IsNullOrEmpty(magazineTemplateId))
@@ -114,7 +115,8 @@ namespace KennerZombies
                 if (string.IsNullOrEmpty(path) || !modBundles.ContainsKey(path))
                     continue;
                 string id = pair.Key.ToString();
-                yield return new BoxGuns.Gun { Id = "mod_" + id, Name = template.ShortNameLocalizationKey ?? id, Role = "box", PresetTemplate = id };
+                string name = template.ShortNameLocalizationKey?.Localized();
+                yield return new BoxGuns.Gun { Id = "mod_" + id, Name = string.IsNullOrEmpty(name) ? id : name, Role = "box", PresetTemplate = id, Modded = true, Found = true };
             }
         }
     }

@@ -70,8 +70,20 @@ namespace KennerZombies
 
         private void Investigate()
         {
-            if (Find(_entry))
-                ZombiesNet.RockFound(_entry);
+            if (!Find(_entry))
+                return;
+            ZombiesNet.RockFound(_entry);
+            // Your character on the rock you found (Kino's meteor piece lines: "Looks like part of the meteor", "Here's
+            // another one!", "This has to be the last piece"; user, 2026-12-07), and on the song the last one starts
+            // ("I found the hidden song!"). Only you hear your own character, so a teammate's find says nothing here
+            var eggs = All.Where(r => r != null && r._easterEgg).ToList();
+            int found = eggs.Count(r => Found.Contains(r._entry));
+            if (eggs.Count == 0)
+                return;
+            bool last = found >= eggs.Count;
+            ZombiesVox.SayNow(found <= 1 && !last ? "rock_first" : last ? "rock_last" : "rock_another");
+            if (last && _songPlayed)
+                ZombiesVox.SayAfter(4f, "song_found", 1f, 0f);
         }
 
         /// <summary>A teammate investigated one.</summary>

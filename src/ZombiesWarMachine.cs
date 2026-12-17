@@ -361,14 +361,9 @@ namespace KennerZombies
                     if (dist > 0f && Physics.SphereCast(at, Radius, move / dist, out RaycastHit hit, dist, HitMask, QueryTriggerInteraction.Ignore))
                     {
                         at = at + move / dist * hit.distance + hit.normal * 0.002f;
-                        // Fired into the ground at your feet (user, 2026-11-30: "shooting the war machine ... at the floor does
-                        // not explode on impact"): the first thing it hits, within PointBlank of the barrel, sets it off there
-                        if (first && Vector3.Distance(firedFrom, at) <= PointBlank)
-                        {
-                            normal = hit.normal;
-                            ZombiesDebug.Log($"war machine: shell hit {Vector3.Distance(firedFrom, at):0.0} m from the barrel, set off at once");
-                            break;
-                        }
+                        // Plain, it never goes off on impact, the floor at your feet too: it bounces and the fuse runs (user,
+                        // 2026-12-12: "the nades blow up on impact????"; the point-blank impact of 2026-11-30 is gone). Only
+                        // the Pack-a-Punched shell goes off where it hits
                         first = false;
                         Vector3 into = Vector3.Project(vel, hit.normal), along = vel - into;
                         vel = -into * ZombiesThrowTuning.Get(ZombiesThrowTuning.WmBounce, FlightBounce) + along * ZombiesThrowTuning.Get(ZombiesThrowTuning.WmGrip, Grip);

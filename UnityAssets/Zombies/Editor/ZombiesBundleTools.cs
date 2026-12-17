@@ -63,6 +63,22 @@ public static class ZombiesBundleTools
         return dest;
     }
 
+    // Only the Nova 6 crawler made again, then the bundle (the other prefabs as they are)
+    public static void QuadAndBundleBatch()
+    {
+        try
+        {
+            BoxImporter.ImportQuad();
+            if (BuildBundle() == null)
+                EditorApplication.Exit(1);
+        }
+        catch (Exception e)
+        {
+            Debug.LogException(e);
+            EditorApplication.Exit(1);
+        }
+    }
+
     public static void RunAllBatch()
     {
         try
@@ -74,6 +90,10 @@ public static class ZombiesBundleTools
             BoxImporter.ImportPowerUps();
             BoxImporter.ImportRock();
             BoxImporter.ImportMonkey();
+            try { BoxImporter.ImportHound(); }
+            catch (Exception e) { Debug.LogError("[Zombies] Hellhound not made: " + e); }
+            try { BoxImporter.ImportQuad(); }
+            catch (Exception e) { Debug.LogError("[Zombies] Nova 6 crawler not made: " + e); }
             try { ZombiesMonkeyHands.Editor.MonkeyHandsImporter.Import(); }
             catch (Exception e) { Debug.LogError("[Zombies] Monkey hands not made: " + e); }
             if (BuildBundle() == null)

@@ -17,7 +17,8 @@ namespace KennerZombies
     /// </summary>
     internal class ZombiesGameOver : MonoBehaviour
     {
-        private const float ShotSeconds = 7f, Clearance = 0.6f, AtLeast = 12f, AtMost = 90f, FadeOut = 2.5f;
+        private const float ShotSeconds = 7f, Clearance = 0.6f, AtLeast = 12f, AtMost = 90f, FadeOut = 2.5f, ShotDip = 0.45f, ShortestShot = 3.5f;
+        private float _shotSeconds = ShotSeconds;
         private static ZombiesGameOver _on;
 
         public static bool Active => _on != null;
@@ -174,6 +175,8 @@ namespace KennerZombies
                 _song.Play();
             }
             _ends = _started + Mathf.Min(clip != null ? clip.length : 20f, AtMost);
+            // Every shot gets its turn before the end: Kino's song is 21.6 s, so 5 shots at 7 s showed only 3 (user, 2026-12-15)
+            _shotSeconds = _shots.Count > 0 ? Mathf.Clamp((_ends - _started) / _shots.Count, ShortestShot, ShotSeconds) : ShotSeconds;
             // The zombies stop where they are and idle (their AI is held: ZombiesPause.BotUpdate)
             ZombiesPause.StillZombies();
             ZombiesNet.SendStatsNow();
@@ -183,7 +186,7 @@ namespace KennerZombies
 
         // ---------- The shots ----------
 
-        private static int Solid => Physics.DefaultRaycastLayers & ~LayerMask.GetMask("Player", "Deadbody", "HitCollider", "PlayerSpiritAura", "Interactive");
+        private static int Solid => Physics.DefaultRaycastLayers & ~LayerMask.GetMask("Player", "Deadbody", "HitCollider", "PlayerSpiritAura", "Interactive") & ZombiesPlayerClips.NotClips;
 
         // A camera path is clear: both ends and the sweep between them are clear of anything solid by Clearance
         private static bool Clear(Vector3 a, Vector3 b)
@@ -309,8 +312,8 @@ namespace KennerZombies
             if (_camera == null || _shots.Count == 0)
                 return;
             float t = Time.realtimeSinceStartup - _started;
-            int i = (int)(t / ShotSeconds) % _shots.Count;
-            float u = Mathf.SmoothStep(0f, 1f, t % ShotSeconds / ShotSeconds);
+            int i = (int)(t / _shotSeconds) % _shots.Count;
+            float u = Mathf.SmoothStep(0f, 1f, t % _shotSeconds / _shotSeconds);
             Shot s = _shots[i];
             Vector3 at = Vector3.Lerp(s.From, s.To, u);
             _camera.SetPositionAndRotation(at, Quaternion.LookRotation(s.Look - at, Vector3.up));
@@ -455,6 +458,19 @@ namespace KennerZombies
             float fade = Mathf.Clamp01((Time.realtimeSinceStartup - _started) / 1.5f);
             _big.fontSize = Mathf.RoundToInt(110f * k);
             _small.fontSize = Mathf.RoundToInt(34f * k);
+            // A short dip to black between shots instead of a hard cut, under the words and the scoreboard
+            if (_shots.Count > 1)
+            {
+                float into = (Time.realtimeSinceStartup - _started) % _shotSeconds;
+                float dip = Mathf.Clamp01(1f - Mathf.Min(into, _shotSeconds - into) / ShotDip);
+                if (dip > 0f && Time.realtimeSinceStartup - _started > _shotSeconds * 0.5f)
+                {
+                    Color was = GUI.color;
+                    GUI.color = new Color(0f, 0f, 0f, dip);
+                    GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+                    GUI.color = was;
+                }
+            }
             Shadowed(new Rect(0f, Screen.height * 0.07f, Screen.width, 130f * k), "GAME OVER", _big, new Color(0.75f, 0.05f, 0.05f, fade));
             string survived = _rounds == 1 ? "You survived 1 round" : $"You survived {_rounds} rounds";
             Shadowed(new Rect(0f, Screen.height * 0.07f + 125f * k, Screen.width, 50f * k), survived, _small, new Color(1f, 1f, 1f, fade));

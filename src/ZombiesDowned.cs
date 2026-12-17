@@ -869,7 +869,7 @@ namespace KennerZombies
         public static void PlaceDummy(Player me)
         {
             Vector3 at = me.Transform.position + me.Transform.forward * 2f;
-            if (Physics.Raycast(at + Vector3.up * 2f, Vector3.down, out RaycastHit hit, 5f, ~0, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(at + Vector3.up * 2f, Vector3.down, out RaycastHit hit, 5f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                 at = hit.point;
             _dummy = at;
             _dummyDownAt = Time.time;

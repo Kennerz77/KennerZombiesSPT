@@ -73,9 +73,9 @@ GUNS = [
     ("ks23", "KS-23M", "shotgun", True, True, "700mm barrel, KOMZ Rusak reflex", {"role": "wall", "mag": 5, "papMag": 11, "forceMag": True}),  # 6 shots (PaP 12) with the one in the chamber (user, 2026-11-28); the tube is forced
     ("m1a", "M1A", "sniper", True, True, "TROY SASS chassis, 30-round mag, Razor HD 1-6x, Harris bipod, Gemtech ONE suppressor", {"role": "wall", "mag": 8, "reserve": 96, "papMag": 20, "papName": "Mnesia", "forceMag": True, "fireModes": ["single"], "papFireModes": ["single"]}),  # the original's M14 (the user, 2026-11-08); PaP 20 (was 12: user, 2026-11-26)
     ("uzi", "UZI", "smg", True, True, "100-round Beta C-Mag, suppressor, GL-CORE stock, StormWerkz mount + Pilad, foregrip", {"role": "wall"}),
-    ("mp5k", "MP5K", "smg", True, True, "50-round X-5 drum, MFI mount + Walther MRS", {"role": "wall"}),
+    ("mp5k", "MP5K", "smg", True, True, "50-round X-5 drum, MFI mount + Walther MRS", {"role": "wall", "inBox": True}),  # in the box too (the user, 2026-12-14)
     ("mp133", "MP-133", "shotgun", True, True, "Salvo 12 suppressor, railed forestock + BCM grip, AGR-870 grip + DS150 stock, 8-shell mag, MRS",
-     {"role": "wall", "mag": 5, "papMag": 8}),
+     {"role": "wall", "inBox": True, "mag": 5, "papMag": 8}),  # in the box too (the user, 2026-12-14)
     ("g36c", "G36C", "ar", True, True, "Slim Line stock, 318mm barrel + Warden, KAC Quad Rail + laser + Hera CQR grip, MRS",
      {"role": "wall", "fireModes": ["burst"]}),
     ("vsk94", "VSK-94", "ar", True, True, "Klassika rail + Walther MRS", {"role": "wall", "mag": 20, "papMag": 30}),
@@ -93,6 +93,8 @@ for gid, name, cls, base, pap, adds, extra in GUNS:
     out.append({
         "id": gid, "name": name, "class": cls,
         "role": extra.get("role", "box_wonder" if cls == "wonder" else "box"),
+        # A wall gun the mystery box gives too
+        "inBox": extra.get("inBox", False),
         "wallPrice": extra.get("wallPrice"),
         "mag": mag, "reserve": reserve,
         # The mag in the gun (and its spare) made to hold "mag" (PaP'd: pap.mag) whatever mag is fitted
@@ -163,7 +165,7 @@ for g in out:
         print("no base build for", g["id"])
         continue
     builds.append({
-        "id": g["id"], "name": g["name"], "class": g["class"], "role": g["role"],
+        "id": g["id"], "name": g["name"], "class": g["class"], "role": g["role"], "inBox": g["inBox"],
         "base": {"tpl": pick["base"]["tpl"], "parts": pick["base"]["parts"]},
         # The round the gun was logged with (any of either version's), for filling its mag
         "ammo": pick["base"].get("ammoTpl") or (pick["pap"].get("ammoTpl") if "pap" in pick else "") or "",

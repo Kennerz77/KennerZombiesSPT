@@ -26,6 +26,7 @@ namespace KennerZombies
         private static Texture2D _edge;
         private static MethodInfo _perkHas;
         private static bool _perkLooked;
+        private static Func<string, bool> _perkHasCall;
 
         // ---------- Health (user, 2026-11-28: "we will convert slaps to like a player hp bar so the jug perk upgrade capstone
         // makes sense"; then Cold War style, the slap's damage growing with the round). The bar: ZombiesStance ----------
@@ -168,9 +169,21 @@ namespace KennerZombies
                 _perkLooked = true;
                 Type drink = Type.GetType("PerkBeverages.PerkDrink, PerkBeverages") ?? FindType("PerkBeverages.PerkDrink");
                 _perkHas = drink?.GetMethod("Has", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                // A direct call, not Invoke: Invoke made an argument array and a boxed answer on every perk check (2026-12-16)
+                try
+                {
+                    if (_perkHas != null && _perkHas.ReturnType == typeof(bool))
+                        _perkHasCall = (Func<string, bool>)Delegate.CreateDelegate(typeof(Func<string, bool>), _perkHas, false);
+                }
+                catch
+                {
+                    _perkHasCall = null;
+                }
             }
             try
             {
+                if (_perkHasCall != null)
+                    return _perkHasCall(perk);
                 return _perkHas != null && (bool)_perkHas.Invoke(null, new object[] { perk });
             }
             catch

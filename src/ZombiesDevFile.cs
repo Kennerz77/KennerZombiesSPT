@@ -114,7 +114,7 @@ namespace KennerZombies
             Vector3 pos = MapEditor.Pos(e);
             Vector3 front = Quaternion.Euler(0f, e.Turn, 0f) * Vector3.forward;
             Vector3 at = pos + front * dist;
-            if (Physics.Raycast(at + Vector3.up * 1.5f, Vector3.down, out RaycastHit ground, 5f, ~0, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(at + Vector3.up * 1.5f, Vector3.down, out RaycastHit ground, 5f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                 at = ground.point;
             me.Teleport(at + Vector3.up * 0.1f, false);
             Vector3 look = pos - at;

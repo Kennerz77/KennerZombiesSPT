@@ -925,6 +925,16 @@ namespace KennerZombies
                     Flames(((Component)p).transform, Vector3.up);
         }
 
+        /// <summary>Blast Furnace's flames at a spot for a while (a hellhound's fiery end).</summary>
+        internal static void FlamesAt(Vector3 at, float seconds)
+        {
+            if (Fx == null)
+                return;
+            var go = new GameObject("Zombies_Flames");
+            go.transform.position = at;
+            go.AddComponent<AltFx>().Fire(seconds, false);
+        }
+
         private static void Flames(Transform on, Vector3 at)
         {
             var go = new GameObject("Zombies_BlastFurnace");

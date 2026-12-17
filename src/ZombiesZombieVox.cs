@@ -86,6 +86,9 @@ namespace KennerZombies
         {
             if (!ZombiesMatch.Active || __instance == null)
                 return true;
+            // A Nova 6 crawler steps its own (the quad's crawl foley, ZombiesNova): never the human body's
+            if (ZombiesNova.Is(__instance))
+                return false;
             var anim = __instance.GetComponent<ZombieAnimPlayer>();
             return anim == null || !anim.OwnSteps;
         }
@@ -115,6 +118,9 @@ namespace KennerZombies
                     continue;
                 if (refresh && p.Speaker != null)
                     ZombieSpeakers.Add(p.Speaker);
+                // A hellhound growls its own (ZombiesDogs)
+                if (ZombiesDogs.Is(p) || ZombiesNova.Is(p))
+                    continue;
                 float d = Vector3.Distance(p.Transform.position, ear);
                 if (d <= Hear)
                     Near.Add((p, d));
@@ -177,6 +183,18 @@ namespace KennerZombies
             {
                 if (!ZombiesMatch.Active || zombie == null)
                     return;
+                // A hellhound bites (its lunge and snarl)
+                if (ZombiesDogs.Is(zombie))
+                {
+                    ZombiesDogs.Bite(zombie);
+                    return;
+                }
+                // A Nova 6 crawler lunges and shrieks its own
+                if (ZombiesNova.Is(zombie))
+                {
+                    ZombiesNova.Attack(zombie);
+                    return;
+                }
                 Player me = Singleton<GameWorld>.Instance?.MainPlayer;
                 Transform head = zombie.PlayerBones?.Head?.Original ?? zombie.Transform.Original;
                 bool near = me != null && Vector3.Distance(head.position, me.Transform.position) <= Hear;
@@ -215,7 +233,7 @@ namespace KennerZombies
         {
             try
             {
-                if (!ZombiesMatch.Active || victim == null || !ZombiesTeam.IsZombie(victim))
+                if (!ZombiesMatch.Active || victim == null || !ZombiesTeam.IsZombie(victim) || ZombiesDogs.Is(victim) || ZombiesNova.Is(victim))
                     return;
                 Player me = Singleton<GameWorld>.Instance?.MainPlayer;
                 if (me == null || Vector3.Distance(victim.Transform.position, me.Transform.position) > Hear)

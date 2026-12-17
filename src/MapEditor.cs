@@ -23,7 +23,8 @@ namespace KennerZombies
     /// </summary>
     internal class MapEditor : MonoBehaviour
     {
-        public enum Kind { PlayerStart, ZombieSpawn, Window, BoxSpot, PerkMachine, PackAPunch, WallBuy, Door, Debris, Blocker, PlayAreaWall, Prop, PowerLight, PowerSwitch, Zone, Rock, Lightning, Lamp, Decal, ExfilActivator, ExfilHold, ExfilZone }
+        public enum Kind { PlayerStart, ZombieSpawn, Window, BoxSpot, PerkMachine, PackAPunch, WallBuy, Door, Debris, Blocker, PlayAreaWall, Prop, PowerLight, PowerSwitch, Zone, Rock, Lightning, Lamp, Decal, ExfilActivator, ExfilHold, ExfilZone, BoxLight,
+            TeleporterPad, TeleporterMainframe, TeleporterArrive, TeleporterReturn, TeleporterRoom }
 
         /// <summary>One placed thing, as saved.</summary>
         public class Entry
@@ -43,6 +44,19 @@ namespace KennerZombies
             public bool OpensForExfil;  // doors: an exfil room's (jail) door, open in the exfil rounds only, shut again after (Buyable)
             public bool NoBoard;        // wall buys: the chalk straight on the wall, not on a wooden board
             public int Zone;            // zombie spawns and barricades: the zone they belong to (spawns only once it's open); 0 = worked out from where it stands
+            public bool Appears;        // zombie spawns: the zombie comes in silently (a hidden spot it walks out of), no rise out of the ground
+            public bool Inside;         // zombie spawns: inside the play area, the zombie hunts at once (never sent to a barricade facing it)
+            public bool OwnStand;       // box spots: the map has its own stand here (the box sits on the spot itself, no cinder blocks)
+            public int BoxSpot = -1;    // box lights: the entry index of the box spot this light shows (-1: none)
+            // Teleporter pieces (ZombiesTeleporter): which teleporter they belong to (its pad, mainframe and spots share it)
+            public int Teleporter = 1;
+            // Teleporter pads: seconds at the far end before the trip back (0: one way, no trip back), the chance of a stop
+            // in a side room on the way back, seconds before it can be used again, and whether it is linked at the mainframe
+            // before each use (else ready whenever the power is on)
+            public float TeleporterStay = 30.1f;
+            public float TeleporterRoomChance = 0.25f;
+            public float TeleporterCooldown = 10f;
+            public bool TeleporterNeedsLink = true;
         }
 
         public class MapFile
@@ -56,7 +70,9 @@ namespace KennerZombies
             public int MaxPerks = 0;           // zombies maps: perks a player may hold (0: the original's four)
             public int BoxStart = -1;          // zombies maps: the entry index of the box spot the box always starts at (-1: random)
             public bool AlwaysPowered = false; // zombies maps: the power is on from the start, no power switch (Nacht style)
+            public bool TeleportIn = false;    // zombies maps: players arrive by Kino's teleporter (streaks and its sound as the match fades in)
             public string StartGun = null;     // zombies maps: the gun id (box_builds.json) players start and respawn with, or none: the M1911
+            public string RoundMusic = null;   // zombies maps: SPZombies' round music set (sounds/zm_rm_<set>_...), or none: its own (ZombiesRoundFx)
             public Dictionary<string, int> PerkPrices = null; // zombies maps: perk id -> price over the mode's own (Quick Revive: its co-op price)
             public List<Entry> Entries = new List<Entry>();
             public List<ZoneShape> Zones = new List<ZoneShape>(); // outlined zones (F8 "Zones")
@@ -196,6 +212,9 @@ namespace KennerZombies
 
         /// <summary>The editor window is open (its own settings are being tried).</summary>
         internal static bool IsOpen => Instance != null && Instance._open;
+
+        /// <summary>What's placed on the map being edited (the exfil's marks preview from it), or null.</summary>
+        internal static List<Entry> Placed => Instance?._map?.Entries;
 
         private MapFile _map;
         private readonly List<MapVisual> _visuals = new List<MapVisual>();
@@ -546,7 +565,7 @@ namespace KennerZombies
             if (!ZombiesPlugin.CurrentPlayer(out _, out Player player))
                 return;
             Vector3 at = _cam.Position;
-            if (Physics.Raycast(at, Vector3.down, out RaycastHit ground, 100f, ~0, QueryTriggerInteraction.Ignore))
+            if (Physics.Raycast(at, Vector3.down, out RaycastHit ground, 100f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                 at = ground.point;
             SetOpen(false);
             player.Teleport(at + Vector3.up * 0.1f, false);
@@ -758,7 +777,7 @@ namespace KennerZombies
             hit = default;
             ZombiesPlugin.CurrentPlayer(out _, out Player player);
             Transform body = player != null ? ((Component)player).transform : null;
-            int count = Physics.RaycastNonAlloc(ray, _hits, 300f, ~0, QueryTriggerInteraction.Ignore);
+            int count = Physics.RaycastNonAlloc(ray, _hits, 300f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore);
             float best = float.MaxValue;
             for (int i = 0; i < count; i++)
             {
@@ -791,6 +810,16 @@ namespace KennerZombies
             if (!Valid(i))
                 return;
             _map.Entries.RemoveAt(i);
+            // Entry indexes after it move down one (the box start, box lights' spots)
+            if (_map.BoxStart == i)
+                _map.BoxStart = -1;
+            else if (_map.BoxStart > i)
+                _map.BoxStart--;
+            foreach (Entry other in _map.Entries)
+                if (other.BoxSpot == i)
+                    other.BoxSpot = -1;
+                else if (other.BoxSpot > i)
+                    other.BoxSpot--;
             Destroy(_visuals[i].gameObject);
             _visuals.RemoveAt(i);
             _selected = Mathf.Min(_selected, _map.Entries.Count - 1);
@@ -1452,6 +1481,12 @@ namespace KennerZombies
                 _map.AlwaysPowered = always;
                 Touch();
             }
+            bool teleport = GUILayout.Toggle(_map.TeleportIn, " Arrive by teleporter (Kino's lightning streaks and teleport sound as the match fades in)");
+            if (teleport != _map.TeleportIn)
+            {
+                _map.TeleportIn = teleport;
+                Touch();
+            }
 
             // ---- Steps ----
             GUILayout.Space(6f);
@@ -1539,6 +1574,49 @@ namespace KennerZombies
                 if (now != e.Zone)
                 {
                     e.Zone = now;
+                    Touch();
+                }
+            }
+            if (e.Type == Kind.ZombieSpawn)
+            {
+                bool rises = GUILayout.Toggle(!e.Appears, " Rises out of the ground (off: appears silently, a hidden spot)");
+                if (rises == e.Appears)
+                {
+                    e.Appears = !rises;
+                    Touch();
+                }
+                bool inside = GUILayout.Toggle(e.Inside, " Inside: hunts the players at once (no barricade)");
+                if (inside != e.Inside)
+                {
+                    e.Inside = inside;
+                    Touch();
+                }
+            }
+            if (e.Type == Kind.BoxSpot)
+            {
+                bool own = GUILayout.Toggle(e.OwnStand, " The map's own stand (no cinder blocks: the box sits on the spot)");
+                if (own != e.OwnStand)
+                {
+                    e.OwnStand = own;
+                    Touch();
+                }
+            }
+            // A box light shows one box spot: the nearest box spot when placed or nudged here
+            if (e.Type == Kind.BoxLight)
+            {
+                Entry spot = e.BoxSpot >= 0 && e.BoxSpot < _map.Entries.Count ? _map.Entries[e.BoxSpot] : null;
+                GUILayout.Label(spot != null && spot.Type == Kind.BoxSpot ? $"Shows the box spot at {Pos(spot):0.0}" : "Shows no box spot yet");
+                if (GUILayout.Button("Show the nearest box spot"))
+                {
+                    int best = -1;
+                    float bestD = float.MaxValue;
+                    for (int i = 0; i < _map.Entries.Count; i++)
+                        if (_map.Entries[i].Type == Kind.BoxSpot && Vector3.Distance(Pos(_map.Entries[i]), Pos(e)) < bestD)
+                        {
+                            best = i;
+                            bestD = Vector3.Distance(Pos(_map.Entries[i]), Pos(e));
+                        }
+                    e.BoxSpot = best;
                     Touch();
                 }
             }
@@ -1866,7 +1944,7 @@ namespace KennerZombies
 
         // ---------- Markers ----------
 
-        private static float[] DefaultSize(Kind kind) => kind switch
+        internal static float[] DefaultSize(Kind kind) => kind switch
         {
             // A window opening (its front, facing the player when placed, is the outside the zombies come from)
             Kind.Window => new[] { 1.2f, 1.4f, 0.3f },
@@ -1880,6 +1958,9 @@ namespace KennerZombies
             // The exfil (ZombiesExfil): the area someone has to hold (the basement) and where you leave from
             Kind.ExfilHold => new[] { 12f, 4f, 12f },
             Kind.ExfilZone => new[] { 4f, 3f, 4f },
+            // A teleporter's pad (where players stand) and mainframe (where it's linked): what's looked at to use them
+            Kind.TeleporterPad => new[] { 3f, 3.4f, 3f },
+            Kind.TeleporterMainframe => new[] { 2f, 2.5f, 2f },
             _ => null,
         };
 
@@ -1908,6 +1989,10 @@ namespace KennerZombies
             Kind.Lightning => new Vector3(0.3f, 0.3f, 0.3f),
             Kind.Lamp => new Vector3(1.2f, 0.15f, 0.2f),
             Kind.Decal => new Vector3(1f, 1f, 0.02f),
+            Kind.BoxLight => new Vector3(0.1f, 0.1f, 0.1f),
+            Kind.TeleporterArrive => new Vector3(0.5f, 1.8f, 0.5f),
+            Kind.TeleporterReturn => new Vector3(0.5f, 1.8f, 0.5f),
+            Kind.TeleporterRoom => new Vector3(0.5f, 1.8f, 0.5f),
             _ => Vector3.one,
         };
 
@@ -1934,6 +2019,12 @@ namespace KennerZombies
             Kind.Lightning => new Color(0.6f, 0.8f, 1f, 0.5f),
             Kind.Lamp => new Color(1f, 0.85f, 0.5f, 0.7f),
             Kind.Decal => new Color(0.8f, 0.1f, 0.1f, 0.5f),
+            Kind.BoxLight => new Color(0.1f, 1f, 0.1f, 0.8f),
+            Kind.TeleporterPad => new Color(0.6f, 0.3f, 1f, 0.3f),
+            Kind.TeleporterMainframe => new Color(0.6f, 0.3f, 1f, 0.3f),
+            Kind.TeleporterArrive => new Color(0.75f, 0.5f, 1f, 0.6f),
+            Kind.TeleporterReturn => new Color(0.5f, 0.35f, 1f, 0.6f),
+            Kind.TeleporterRoom => new Color(0.4f, 0.2f, 0.7f, 0.6f),
             _ => new Color(0.2f, 0.9f, 1f, 0.25f),
         };
 

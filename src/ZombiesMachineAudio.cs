@@ -18,7 +18,8 @@ namespace KennerZombies
         // How far the machines carry (user 2026-11-09: 25 m was heard right across the map). F12 "2. Zombies sounds"
         public static ConfigEntry<float> HumRangeSetting, JingleRangeSetting;
         public static float HumRange => HumRangeSetting?.Value ?? 7f;
-        public static float JingleRange => JingleRangeSetting?.Value ?? 12f;
+        public static float JingleRange => JingleRangeSetting?.Value ?? 18f;
+        private const float JingleBoost = 1.8f;
         private AudioSource _hum, _jingle, _sting, _oneShots;
         private string _perk;
         private float _nextJingle, _nextSpark;
@@ -70,8 +71,10 @@ namespace KennerZombies
             float master = ZombiesSounds.Master?.Value ?? 1f;
             if (_hum != null)
                 _hum.volume = Beverages.Volume("HumVolume", 0.15f) * master;
+            // The jingle a little louder in a match than Perk Beverages' own slider sets it in the hideout (user,
+            // 2026-12-06: "perk machine jingle could be audible slightly further and louder")
             if (_jingle != null)
-                _jingle.volume = Beverages.Volume("JingleVolume", 0.3f) * master;
+                _jingle.volume = Mathf.Min(1f, Beverages.Volume("JingleVolume", 0.3f) * master * JingleBoost);
             if (_sting != null)
                 _sting.volume = Beverages.Volume("StingVolume", 0.5f) * master;
 

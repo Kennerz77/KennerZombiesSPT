@@ -95,6 +95,41 @@ namespace KennerZombies
                 hit.gameObject.SetActive(on);
         }
 
+        /// <summary>
+        /// A spot on the map's own stand (Kino's plywood on crates): the map has the stand, so only the teddy is ours. The
+        /// cinder blocks, plank and old cases go, and the teddy sits on the spot itself (its height) while the box is away.
+        /// </summary>
+        public void OnOwnStand(float top)
+        {
+            // The plank is a child of the root in zombies.bundle (not of Stand): measured and hidden on its own. Before,
+            // it stayed, raised on Kino's stand under the teddy and inside the box (user's B1 run, 2026-12-05).
+            Transform plankPiece = transform.Find("Plank") ?? transform.Find("Stand/Plank");
+            Renderer plankRenderer = plankPiece != null ? plankPiece.GetComponentInChildren<Renderer>(true) : null;
+            if (plankRenderer != null)
+                transform.position += Vector3.up * (top - plankRenderer.bounds.max.y);
+            Transform stand = transform.Find("Stand");
+            if (stand != null)
+                stand.gameObject.SetActive(false);
+            if (plankPiece != null)
+                plankPiece.gameObject.SetActive(false);
+            Transform display = transform.Find("Display");
+            Transform teddy = display != null ? display.Find("p7_zm_der_magic_box_fake") : null;
+            if (display == null || teddy == null)
+                return;
+            // The cases' top (the teddy sat on it) before they go: the teddy comes down by their height onto the spot
+            float casesTop = float.MinValue;
+            foreach (Transform piece in display)
+            {
+                if (piece == teddy || !piece.name.StartsWith("p7_zm_der_magic_box_fake_trunk"))
+                    continue;
+                foreach (Renderer r in piece.GetComponentsInChildren<Renderer>(true))
+                    casesTop = Mathf.Max(casesTop, r.bounds.max.y);
+                piece.gameObject.SetActive(false);
+            }
+            if (casesTop > float.MinValue)
+                teddy.position -= Vector3.up * Mathf.Max(0f, casesTop - display.position.y);
+        }
+
         /// <summary>The top of the plank, where the box stands (world height), or null.</summary>
         public float? PlankTop
         {

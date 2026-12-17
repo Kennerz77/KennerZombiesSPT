@@ -4,6 +4,7 @@
   "name": "M1911",
   "class": "pistol",
   "role": "starter",
+  "inBox": false,
   "base": {
    "tpl": "5e81c3cbac2bb513793cdc75",
    "parts": [
@@ -144,6 +145,7 @@
   "name": "M4A1",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5447a9cd4bdc2dbd208b4567",
    "parts": [
@@ -327,6 +329,7 @@
   "name": "M16",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5447a9cd4bdc2dbd208b4567",
    "parts": [
@@ -516,6 +519,7 @@
   "name": "AUG A1",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "62e7c4fba689e8c9c50dfc38",
    "parts": [
@@ -625,6 +629,7 @@
   "name": "AK-74N",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5644bd2b4bdc2d3b4c8b4572",
    "parts": [
@@ -774,6 +779,7 @@
   "name": "AKS-74U",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "57dc2fa62459775949412633",
    "parts": [
@@ -903,6 +909,7 @@
   "name": "SA58 (FAL)",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5b0bbe4e5acfc40dc528a72d",
    "parts": [
@@ -1060,6 +1067,7 @@
   "name": "SCAR-L",
   "class": "ar",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "6184055050224f204c1da540",
    "parts": [
@@ -1308,6 +1316,7 @@
   "name": "MP7A1",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5ba26383d4351e00334c93d9",
    "parts": [
@@ -1426,6 +1435,7 @@
   "name": "PPSh-41",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5ea03f7400685063ec28bfa8",
    "parts": [
@@ -1491,6 +1501,7 @@
   "name": "SR-2M Veresk",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "62e14904c2699c0ec93adc47",
    "parts": [
@@ -1622,6 +1633,7 @@
   "name": "MP5",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5926bb2186f7744b1c6c6e60",
    "parts": [
@@ -1760,6 +1772,7 @@
   "name": "UMP 45",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5fc3e272f8b6a877a729eac5",
    "parts": [
@@ -1890,6 +1903,7 @@
   "name": "Vector 9x19",
   "class": "smg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5fc3f2d5900b1d5091531e57",
    "parts": [
@@ -2065,6 +2079,7 @@
   "name": "SV-98",
   "class": "sniper",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "55801eed4bdc2d89578b4588",
    "parts": [
@@ -2198,6 +2213,7 @@
   "name": "M700",
   "class": "sniper",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5bfea6e90db834001b7347f3",
    "parts": [
@@ -2415,6 +2431,7 @@
   "name": "SR-25",
   "class": "sniper",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5df8ce05b11454561e39243b",
    "parts": [
@@ -2632,6 +2649,7 @@
   "name": "SVDS",
   "class": "sniper",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5c46fbd72e2216398b5a8c9c",
    "parts": [
@@ -2933,6 +2951,7 @@
   "name": "RPD",
   "class": "lmg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "6513ef33e06849f06c0957ca",
    "parts": [
@@ -3050,6 +3069,7 @@
   "name": "M60E6",
   "class": "lmg",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "661ceb1b9311543c7104149b",
    "parts": [
@@ -3246,6 +3266,7 @@
   "name": "Five-seveN MK2",
   "class": "pistol",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5d67abc1a4b93614ec50137f",
    "parts": [
@@ -3377,6 +3398,7 @@
   "name": "Glock 18C",
   "class": "pistol",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5b1fa9b25acfc40018633c01",
    "parts": [
@@ -3533,6 +3555,7 @@
   "name": "Desert Eagle L6",
   "class": "pistol",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "669fa3d876116c89840b1217",
    "parts": [
@@ -3664,6 +3687,7 @@
   "name": "RSh-12",
   "class": "pistol",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "633ec7c2a6918cb895019c6c",
    "parts": [
@@ -3735,6 +3759,7 @@
   "name": "MP-43-1C",
   "class": "shotgun",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5580223e4bdc2d1c128b457f",
    "parts": [
@@ -3776,6 +3801,7 @@
   "name": "M870",
   "class": "shotgun",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "5a7828548dc32e5a9c28b516",
    "parts": [
@@ -3888,6 +3914,7 @@
   "name": "Saiga-12K",
   "class": "shotgun",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "576165642459773c7a400233",
    "parts": [
@@ -4042,6 +4069,7 @@
   "name": "M32A1 (War Machine)",
   "class": "launcher",
   "role": "box",
+  "inBox": false,
   "base": {
    "tpl": "6275303a9f372d6ea97f9ec7",
    "parts": [
@@ -4144,6 +4172,7 @@
   "name": "Mosin",
   "class": "sniper",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "5ae08f0a5acfc408fb1398a1",
    "parts": [
@@ -4278,6 +4307,7 @@
   "name": "PP-19-01 Vityaz",
   "class": "smg",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "59984ab886f7743e98271174",
    "parts": [
@@ -4454,6 +4484,7 @@
   "name": "MDR 7.62",
   "class": "ar",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "5dcbd56fdbd3d91b3e5468d5",
    "parts": [
@@ -4606,6 +4637,7 @@
   "name": "KS-23M",
   "class": "shotgun",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "5e848cc2988a8701445df1e8",
    "parts": [
@@ -4698,6 +4730,7 @@
   "name": "M1A",
   "class": "sniper",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "5aafa857e5b5b00018480968",
    "parts": [
@@ -4872,6 +4905,7 @@
   "name": "UZI",
   "class": "smg",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "66992b349950f5f4cd06029f",
    "parts": [
@@ -5011,6 +5045,7 @@
   "name": "MP5K",
   "class": "smg",
   "role": "wall",
+  "inBox": true,
   "base": {
    "tpl": "5d2f0d8048f0356c925bc3b0",
    "parts": [
@@ -5136,6 +5171,7 @@
   "name": "MP-133",
   "class": "shotgun",
   "role": "wall",
+  "inBox": true,
   "base": {
    "tpl": "54491c4f4bdc2db1078b4568",
    "parts": [
@@ -5263,6 +5299,7 @@
   "name": "G36C",
   "class": "ar",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "623063e994fc3f7b302a9696",
    "parts": [
@@ -5456,6 +5493,7 @@
   "name": "VSK-94",
   "class": "ar",
   "role": "wall",
+  "inBox": false,
   "base": {
    "tpl": "645e0c6b3b381ede770e1cc9",
    "parts": [
@@ -5555,6 +5593,7 @@
   "name": "Ray Gun",
   "class": "wonder",
   "role": "box_wonder",
+  "inBox": false,
   "base": {
    "tpl": "6a7e5a71d9a1160000000001",
    "parts": []
@@ -5570,6 +5609,7 @@
   "name": "Thundergun",
   "class": "wonder",
   "role": "box_wonder",
+  "inBox": false,
   "base": {
    "tpl": "6a7e5a71d9a1150000000001",
    "parts": [

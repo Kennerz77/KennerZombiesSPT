@@ -39,7 +39,7 @@ namespace KennerZombies
             Hello = 1, State, Points, Round, Open, Power, Boards, Rebuild, BoxStart, BoxSpin, BoxTaken,
             Down, Up, Dead, Revive, Slap, PuDrop, PuGrab, PuTake, Web, ItemAdd, ItemRemove, Kill, Rock, Pause, Lobby, Vox, Restore, Reviving, Exfil, Left, Hands, RoundEnd, Cook, Stats, Bodies, HitPay, ZombieDead, In, PauseAsk, Rules, ChangeAsk, ChangeTaken, ItemHere, ExfilVote, HostDo, PaPUse, PaPInfused, Ready, Go, HandsSpeed, GunRounds, AliveZombies, HostHands, ZombieSwing,
             // Appended only (older builds read the numbers above)
-            Crawler, WarMachineM67, Traverse, Gore, Mod,
+            Crawler, WarMachineM67, Traverse, Gore, Mod, Dog, DogFx, Nova,
         }
 
         // A message being applied: nothing it causes is sent again
@@ -485,6 +485,20 @@ namespace KennerZombies
                 case Msg.Crawler:
                     ZombiesCrawlers.MakeRemote(r.ReadString());
                     break;
+                case Msg.Dog:
+                    ZombiesDogs.MakeRemote(r.ReadString());
+                    break;
+                case Msg.DogFx:
+                    ZombiesDogs.Coming(ReadVector(r));
+                    break;
+                case Msg.Nova:
+                    {
+                        string id = r.ReadString();
+                        Vector3 novaFrom = ReadVector(r), novaFloor = ReadVector(r), novaWall = ReadVector(r);
+                        byte flags = r.ReadByte();
+                        ZombiesNova.MakeRemote(id, novaFrom, novaFloor, novaWall, (flags & 1) != 0, (flags & 2) != 0);
+                    }
+                    break;
                 case Msg.Gore:
                     {
                         string id = r.ReadString();
@@ -823,6 +837,16 @@ namespace KennerZombies
 
         /// <summary>The host made this zombie a crawler: every game shows it.</summary>
         internal static void Crawler(string id) => Send(Msg.Crawler, w => w.Write(id));
+
+        /// <summary>The host: this bot is a hellhound (every game draws it as one).</summary>
+        internal static void Dog(string id) => Send(Msg.Dog, w => w.Write(id));
+
+        /// <summary>The host: a hellhound is coming here (its lightning ball on every game).</summary>
+        internal static void DogFx(Vector3 at) => Send(Msg.DogFx, w => WriteVector(w, at));
+
+        /// <summary>The host: this bot is a Nova 6 crawler, coming in from here (every game draws it and its way in).</summary>
+        internal static void Nova(string id, Vector3 from, Vector3 floor, Vector3 wallNormal, bool wall, bool aura) =>
+            Send(Msg.Nova, w => { w.Write(id); WriteVector(w, from); WriteVector(w, floor); WriteVector(w, wallNormal); w.Write((byte)((wall ? 1 : 0) | (aura ? 2 : 0))); });
 
         /// <summary>The host opened a zombie's head (headshot gore): every game shows it.</summary>
         internal static void Gore(string id, Vector3 point, Vector3 direction) =>

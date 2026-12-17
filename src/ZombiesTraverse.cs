@@ -239,6 +239,27 @@ namespace KennerZombies
             done(ok);
         }
 
+        /// <summary>
+        /// Over a seat row or a low wall on a level link (BO3's mantle_over links): the window climb's mantle with the
+        /// obstacle's height as its sill. The plain walk across was pulled back by the bot's own mover every frame (user,
+        /// 2026-12-11: "zombies still arent jumping over obstacles in the theatre"; log "walked a nav link: 0.0 m, 2.0 m short").
+        /// </summary>
+        public static IEnumerator Over(BotOwner z, Vector3 from, Vector3 to, float top, bool sprinter, Action<bool> done)
+        {
+            Player body = z?.GetPlayer;
+            if (body == null || !CanClimb)
+            {
+                done(false);
+                yield break;
+            }
+            string clip = ZombiesCrawlers.Is(body) ? "crawl_mantle_over_36" : sprinter ? "run_mantle_over_36" : "traverse_v6";
+            bool ok = false;
+            yield return Play(z, body, clip, from, to, r => ok = r, Mathf.Clamp(top, 0.2f, 1.5f), ClimbSpeed?.Value ?? 1f);
+            if (ok)
+                ZombiesDebug.Log($"[traverse] mantled over a {top:0.00} m top with {clip}, {from} to {to}");
+            done(ok);
+        }
+
         /// <summary>Down a ledge (a one-way link's high end to its low end): the jump-down nearest the height.</summary>
         public static IEnumerator Drop(BotOwner z, Vector3 from, Vector3 to, bool sprinter, Action<bool> done)
         {
@@ -472,12 +493,12 @@ namespace KennerZombies
             try
             {
                 float floor = from.y;
-                if (Physics.Raycast(from + Vector3.up * 0.5f, Vector3.down, out RaycastHit ground, 2f, ~0, QueryTriggerInteraction.Ignore))
+                if (Physics.Raycast(from + Vector3.up * 0.5f, Vector3.down, out RaycastHit ground, 2f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                     floor = ground.point.y;
                 Vector3 mid = b != null ? b.transform.position : (from + to) * 0.5f;
                 mid.y = floor + 1.6f;
                 float best = -1f;
-                foreach (RaycastHit hit in Physics.RaycastAll(mid, Vector3.down, 1.6f, ~0, QueryTriggerInteraction.Ignore))
+                foreach (RaycastHit hit in Physics.RaycastAll(mid, Vector3.down, 1.6f, ZombiesPlayerClips.NotClips, QueryTriggerInteraction.Ignore))
                 {
                     if (hit.collider == null || hit.collider.GetComponentInParent<Player>() != null)
                         continue;

@@ -19,6 +19,9 @@ namespace KennerZombies
     internal static class ZombiesGrenades
     {
         public const string M67 = "58d3db5386f77426186285a0";
+        // Compared as an id, not as text: TemplateId.ToString() made a new string for every item looked at (2026-12-16)
+        private static readonly MongoID M67Id = new MongoID(M67);
+        public static bool IsM67(Item item) => item != null && item.TemplateId == M67Id;
         /// <summary>The wall buy's What for grenades (in the editor's wall buy list).</summary>
         public const string WallId = "m67_grenades";
         public const int Start = 2, PerRound = 2;
@@ -69,7 +72,7 @@ namespace KennerZombies
 
         /// <summary>A thrown M67 that's its thrower's flashbang (not a Widow's grenade, which wins).</summary>
         public static bool IsFlash(Grenade g) =>
-            g?.WeaponSource != null && g.WeaponSource.TemplateId.ToString() == M67 && !ZombiesWidow.IsWidow(g)
+            g?.WeaponSource != null && IsM67(g.WeaponSource) && !ZombiesWidow.IsWidow(g)
             && ZombiesLethal.Of(g.ProfileId) == ZombiesLethal.Kind.Flash;
 
         /// <summary>The picture a thrown grenade shows (the indicator): Widow's, the flashbang's, or the M67's.</summary>
@@ -79,7 +82,7 @@ namespace KennerZombies
             // be the semtex one we have")
             if (g != null && ZombiesWidow.IsWidow(g) && WidowPicture != null)
                 return WidowPicture;
-            if (g != null && g.WeaponSource?.TemplateId.ToString() == M67 && ZombiesLethal.Of(g.ProfileId) == ZombiesLethal.Kind.Semtex && SemtexPicture != null)
+            if (g != null && IsM67(g.WeaponSource) && ZombiesLethal.Of(g.ProfileId) == ZombiesLethal.Kind.Semtex && SemtexPicture != null)
                 return SemtexPicture;
             if (IsFlash(g))
             {
@@ -297,19 +300,38 @@ namespace KennerZombies
                 return;
             _hudCountedFor = player;
             _hudCountedAt = Time.unscaledTime;
-            _hudGrenades = Count(player);
-            _hudMonkeys = ZombiesMonkey.Count(player);
+            // One pass for both counts, no LINQ (two LINQ passes made about 70 KB of garbage 5 times a second, 2026-12-16)
+            _hudGrenades = _hudMonkeys = 0;
+            var equipment = player?.InventoryController?.Inventory?.Equipment;
+            if (equipment == null)
+                return;
+            foreach (Item item in equipment.GetAllItems())
+            {
+                if (IsM67(item))
+                    _hudGrenades++;
+                else if (ZombiesMonkey.Is(item))
+                    _hudMonkeys++;
+            }
         }
 
-        public static int Count(Player player) =>
-            player?.InventoryController?.Inventory.Equipment.GetAllItems().Count(i => i.TemplateId.ToString() == M67) ?? 0;
+        public static int Count(Player player)
+        {
+            var equipment = player?.InventoryController?.Inventory?.Equipment;
+            if (equipment == null)
+                return 0;
+            int count = 0;
+            foreach (Item item in equipment.GetAllItems())
+                if (IsM67(item))
+                    count++;
+            return count;
+        }
 
         /// <summary>M67s taken away until the player has at most <paramref name="most"/>, then filled up to it.</summary>
         public static void TrimTo(Player player, int most)
         {
             if (player?.InventoryController == null)
                 return;
-            foreach (Item g in player.InventoryController.Inventory.Equipment.GetAllItems().Where(i => i.TemplateId.ToString() == M67).Skip(most).ToList())
+            foreach (Item g in player.InventoryController.Inventory.Equipment.GetAllItems().Where(IsM67).Skip(most).ToList())
             {
                 try
                 {

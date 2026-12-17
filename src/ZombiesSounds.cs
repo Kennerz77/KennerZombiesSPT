@@ -20,7 +20,7 @@ namespace KennerZombies
 
         // ---------- Volumes (F12 "2. Zombies sounds") ----------
 
-        public enum Group { Power, Doors, Barricades, Zombies, PowerUps, Purchases, PackAPunch, Widow, Lore, Ambience, Rounds, Loading, GameOver, EasterEgg, FireSale, Monkey, Levers }
+        public enum Group { Power, Doors, Barricades, Zombies, PowerUps, Purchases, PackAPunch, Widow, Lore, Ambience, MapSounds, Rounds, Loading, GameOver, EasterEgg, FireSale, Monkey, Levers }
 
         /// <summary>F12's music section: every song and music track of the mode in one place (the user, 2026-11-08).</summary>
         public const string MusicSection = "2b. Zombies music";
@@ -37,7 +37,7 @@ namespace KennerZombies
             ZombiesMachineAudio.HumRangeSetting = config.Bind(section, "Machine hum range (m)", 7f, new ConfigDescription(
                 "How far a perk machine's and Pack-a-Punch's hum carries.", new AcceptableValueRange<float>(2f, 30f),
                 new ZombiesPlugin.ConfigurationManagerAttributes { Order = 95 }));
-            ZombiesMachineAudio.JingleRangeSetting = config.Bind(section, "Machine jingle range (m)", 12f, new ConfigDescription(
+            ZombiesMachineAudio.JingleRangeSetting = config.Bind(section, "Machine jingle range (m)", 18f, new ConfigDescription(
                 "How far a perk machine's jingle, sting and sparks carry (and how near you must be for a jingle to play at all).",
                 new AcceptableValueRange<float>(3f, 40f), new ZombiesPlugin.ConfigurationManagerAttributes { Order = 94 }));
             Groups[Group.Power] = config.Bind(section, "Power switch", 0.35f, Range("The power coming on: the switch, the surge and the lights' hum.", 99));
@@ -53,6 +53,9 @@ namespace KennerZombies
             Groups[Group.PackAPunch] = config.Bind(section, "Pack-a-Punch", 0.7f, Range("Pack-a-Punch's machine: jingle, crunch, process, sting.", 93));
             Groups[Group.Widow] = config.Bind(section, "Widows Wine", 0.8f, Range("The web bursting and the cocoon.", 92));
             Groups[Group.Lore] = config.Bind(section, "Lore lightning", 0.402f, Range("The placed lightning's crackle and thunder.", 91));
+            // The map's placed sounds (BO3 Kino's wind, metal creaks, zaps and crows) were at full volume and drowned the
+            // match (user, 2026-12-07: "the ambient wind, metal creaking, zapping and crows are still too loud turn them down")
+            Groups[Group.MapSounds] = config.Bind(section, "Map sounds", 0.55f, Range("The map's placed sounds: wind, creaks, sparks, birds, fires, machines.", 90));
             // The music, its own section (each also follows "All zombies sounds"); a value the player had set in
             // "2. Zombies sounds" before it moved is carried over
             const string music = MusicSection;
@@ -62,7 +65,11 @@ namespace KennerZombies
             Groups[Group.EasterEgg] = config.Bind(music, "Easter egg song", 0.154f, Range("The map's easter egg song once every 115 rock is found.", 87));
             Groups[Group.FireSale] = Moved(config, music, "Fire Sale music", 0.846f, Range("The Fire Sale's tune at the box while it lasts.", 86), "Power-ups");
             Groups[Group.Monkey] = Moved(config, music, "Cymbal Monkey song", 0.496f, Range("The monkey's song while it plays on the ground.", 85), "Power-ups");
-            Groups[Group.Ambience] = Moved(config, music, "Map ambience", 0.152f, Range("The map's own ambience track, looped quietly under the whole match.", 84), "Map ambience");
+            Groups[Group.Ambience] = Moved(config, music, "Map ambience", 0.45f, Range("The map's own ambience track, looped quietly under the whole match.", 84), "Map ambience");
+            // The old default (0.152) under the master's 0.15 left the bed near silent (user, 2026-12-07: "ambience is
+            // still quiet btw", after it went 4 dB up): an untouched old default moves to the new one
+            if (Mathf.Abs(Groups[Group.Ambience].Value - 0.152f) < 0.0005f)
+                Groups[Group.Ambience].Value = 0.45f;
 
             // Every sound the mode has, to listen to one by one (filter by name; plays in your head at its group's volume)
             config.Bind("22. Debug: all sounds", "Sound list", false, new ConfigDescription(
@@ -191,6 +198,8 @@ namespace KennerZombies
                 return Group.Levers;
             if (name.StartsWith("zm_power"))
                 return Group.Power;
+            if (name.StartsWith("zm_tele_arc"))
+                return Group.MapSounds;
             if (name.StartsWith("zm_door") || name.StartsWith("zm_debris"))
                 return Group.Doors;
             if (name.StartsWith("zm_board"))
@@ -201,6 +210,9 @@ namespace KennerZombies
                 return Group.Widow;
             if (name.StartsWith("zm_lightning"))
                 return Group.Lore;
+            // The dog round's start and end music and the announcer's "Fetch me their souls": round music
+            if (name.StartsWith("zm_dog_round") || name.StartsWith("zm_dog_souls"))
+                return Group.Rounds;
             if (name.StartsWith("zm_cha_ching") || name.StartsWith("zm_purchase") || name.StartsWith("zm_wallbuy") || name.StartsWith("zm_deny"))
                 return Group.Purchases;
             return Group.Zombies;
@@ -226,6 +238,9 @@ namespace KennerZombies
             foreach (string file in Directory.GetFiles(dir, "zm_*.wav"))
             {
                 string name = Path.GetFileNameWithoutExtension(file);
+                // Round music sets (zm_rm_<set>_...) load only for a map that uses one (ZombiesRoundFx)
+                if (name.StartsWith("zm_rm_"))
+                    continue;
                 AudioClip clip = ZombiesWav.Load(dir, name);
                 if (clip != null)
                 {
@@ -237,16 +252,20 @@ namespace KennerZombies
             ZombiesPlugin.Log.LogInfo($"Zombies sounds: {Clips.Count} loaded ({seconds:0} s of sound in all)");
         }
 
+        private static readonly List<AudioClip> Takes = new List<AudioClip>();
+
         private static AudioClip Pick(string name)
         {
             if (!name.Contains("#"))
                 return Clips.TryGetValue(name, out AudioClip c) ? ZombiesWav.Fresh(c) : null;
-            var takes = new List<AudioClip>();
-            // Up to 20 takes (the zombies' attack growls have 16)
+            // Up to 20 takes (the zombies' attack growls have 16). The take is picked first and only it made fresh: after
+            // EFT's audio reset, Fresh reads an emptied clip's file again, and every take of a name in one frame was a
+            // 57 ms hitch (2026-12-13 log, the hounds' first step and growl sounds)
+            Takes.Clear();
             for (int i = 0; i < 20; i++)
                 if (Clips.TryGetValue(name.Replace("#", i.ToString()), out AudioClip c))
-                    takes.Add(ZombiesWav.Fresh(c));
-            return takes.Count == 0 ? null : takes[UnityEngine.Random.Range(0, takes.Count)];
+                    Takes.Add(c);
+            return Takes.Count == 0 ? null : ZombiesWav.Fresh(Takes[UnityEngine.Random.Range(0, Takes.Count)]);
         }
 
         /// <summary>A loaded clip by name (for a looping source of its own), or null.</summary>
@@ -289,7 +308,8 @@ namespace KennerZombies
             // at the default 128 the levers were the ones dropped in a busy match (user, 2026-11-29: "levers still dont
             // have the sound"). The mode's world sounds above the default, the levers above everything
             bool lever = GroupOf(name) == Group.Levers;
-            s.priority = lever ? 8 : 64;
+            // (and the Nova 6 burst: user, 2026-12-13: "there should be a sfx for the ones that burst")
+            s.priority = lever ? 8 : name.StartsWith("zm_quad_explo") ? 24 : 64;
             s.Play();
             // Alternate ammo's too with the detailed log on (dev builds): whether a teammate's game really plays them
             if (lever || ZombiesDebug.Detailed?.Value == true && name.StartsWith("zm_aat_"))

@@ -49,17 +49,40 @@ namespace KennerZombies
             if (!ZombiesMatch.Active)
                 return;
             // "None": the game's plain hearing, as with no headset on
-            if (ZombiesSwipe.Headset?.Value != ZombiesSwipe.HeadsetSound.ComTac)
+            ZombiesSwipe.HeadsetSound wanted = ZombiesSwipe.Headset?.Value ?? ZombiesSwipe.HeadsetSound.None;
+            if (wanted == ZombiesSwipe.HeadsetSound.None)
             {
                 if (EFT.DataProviding.DataProvider.TryGetData<EFT.ActiveHeadphones.HeadphonesLocalTemplatesContainer>(out var plain))
                     template = plain.Default;
                 return;
             }
-            if (_comtac == null && Singleton<ItemFactory>.Instantiated
-                && Singleton<ItemFactory>.Instance.ItemTemplates.TryGetValue(ZombiesLoadout.ComtacVi, out var t))
-                _comtac = t as EFT.InventoryLogic.HeadphonesTemplate;
+            if (wanted == ZombiesSwipe.HeadsetSound.ComTac2)
+            {
+                if (_comtac2 == null)
+                    _comtac2 = Headphones(ComtacII);
+                if (_comtac2 != null)
+                    template = _comtac2;
+                return;
+            }
+            if (_comtac == null)
+                _comtac = Headphones(ZombiesLoadout.ComtacVi);
             if (_comtac != null)
                 template = _comtac;
+        }
+
+        /// <summary>The Peltor ComTac II (headphones, "5645bcc04bdc2d363b8b4572"): louder steps, quieter guns.</summary>
+        private const string ComtacII = "5645bcc04bdc2d363b8b4572";
+        private static EFT.InventoryLogic.HeadphonesTemplate _comtac2;
+
+        private static EFT.InventoryLogic.HeadphonesTemplate Headphones(string id) =>
+            Singleton<ItemFactory>.Instantiated && Singleton<ItemFactory>.Instance.ItemTemplates.TryGetValue(id, out var t)
+                ? t as EFT.InventoryLogic.HeadphonesTemplate : null;
+
+        /// <summary>F12 "Headset sound" changed: in a match, the new one at once.</summary>
+        public static void HeadsetChanged()
+        {
+            if (ZombiesMatch.Active)
+                Reapply();
         }
 
         /// <summary>EFT's headset sound worked out again (the match's ComTac in, or the player's own back after).</summary>

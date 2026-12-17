@@ -108,7 +108,12 @@ namespace KennerZombies
 
         private static Player Me => Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance.MainPlayer : null;
 
-        private static void Log(string text) => ZombiesPlugin.Log.LogInfo("[reload] " + text);
+        // Behind "Log hands, gun and reloads" (off in release): two lines on every reload filled players' logs (2026-12-17)
+        private static void Log(string text)
+        {
+            if (ZombiesTrace.WatchHands?.Value == true)
+                ZombiesPlugin.Log.LogInfo("[reload] " + text);
+        }
 
         // Off: dropped models hung in mid-air (the user 2026-11-07); the cell drop is off too
         private const bool DropCartridge = false;

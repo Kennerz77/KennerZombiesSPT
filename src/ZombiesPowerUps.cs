@@ -227,6 +227,10 @@ namespace KennerZombies
                 // The host drops them for everyone (ZombiesNet)
                 if (!ZombiesMatch.Active || !ZombiesNet.IsHost || victim == null || !victim.IsAI || aggressor == null || aggressor.IsAI || _on?.Value != true)
                     return;
+                // Hellhounds drop nothing in a dog round (its last one drops a Max Ammo: ZombiesRounds); one that came with
+                // the zombies (round 25 on) drops as they do
+                if (ZombiesDogs.Is(victim) && ZombiesRounds.DogRound)
+                    return;
                 Vector3 at = victim.Transform.position;
                 // The original: a zombie killed before it got in (still outside its barricade) never drops anything
                 if (!ZombiesRounds.Inside(victim.AIData?.BotOwner))
@@ -318,6 +322,15 @@ namespace KennerZombies
             Vector3 flat = Vector3.ProjectOnPlane(me.Transform.forward, Vector3.up).normalized;
             Kind k = kind ?? Pick()?.Kind ?? Kind.MaxAmmo;
             Drop(k, me.Transform.position + flat * 3f);
+        }
+
+        /// <summary>The host: one power-up of the round's pool, by rarity, outside the kill drops' count (a teleporter's
+        /// side room).</summary>
+        internal static void DropAny(Vector3 at)
+        {
+            if (_on?.Value == false)
+                return;
+            Drop(Pick()?.Kind ?? Kind.MaxAmmo, at);
         }
 
         private static int _nextId = 1;
@@ -624,10 +637,11 @@ namespace KennerZombies
         /// <summary>A fire sale is on right now.</summary>
         public static bool FireSaleOn => ZombiesMatch.Active && Active(Kind.FireSale);
 
-        // ---------- Fire Sale's music (the original mus\zombie\firesale), from the box for as long as it lasts ----------
+        // ---------- Fire Sale's music (the original mus\zombie\firesale), heard everywhere, louder at a box ----------
 
         private static AudioSource _saleMusic;
         private static float _saleFade;
+        private static float _saleNear;     // 0 far from every box, 1 beside one
 
         private static void FireSaleMusic()
         {
@@ -637,22 +651,22 @@ namespace KennerZombies
                 AudioClip clip = ZombiesSounds.Clip("zm_pu_firesale_music");
                 if (clip == null)
                     return;
-                MysteryBox box = MatchBoxSpots.Current?.Box;
-                Player me = Singleton<GameWorld>.Instance?.MainPlayer;
                 var go = new GameObject("Zombies_FireSaleMusic");
-                go.transform.position = box != null ? box.transform.position + Vector3.up : me != null ? me.Transform.position : Vector3.zero;
                 _saleMusic = go.AddComponent<AudioSource>();
                 _saleMusic.clip = clip;
                 _saleMusic.loop = true;
-                // Heard round the box, loud close to it (a 2D bed when there's no box)
-                _saleMusic.spatialBlend = box != null ? 1f : 0f;
+                // How far it carries is worked out below, so Unity's own falloff is kept out of it
                 _saleMusic.rolloffMode = AudioRolloffMode.Linear;
-                _saleMusic.minDistance = 6f;
-                _saleMusic.maxDistance = 45f;
-                _saleMusic.volume = 0.9f * ZombiesSounds.Volume(ZombiesSounds.Group.FireSale);
+                _saleMusic.minDistance = 4000f;
+                _saleMusic.maxDistance = 5000f;
+                _saleMusic.priority = 10;
+                _saleMusic.dopplerLevel = 0f;
+                _saleMusic.spatialBlend = 0f;
+                _saleMusic.volume = 0f;
+                _saleNear = 0f;
                 _saleMusic.Play();
                 _saleFade = 1f;
-                ZombiesPlugin.Log.LogInfo($"Zombies power-ups: fire sale music on ({(box != null ? "at the box" : "no box: in your head")})");
+                ZombiesPlugin.Log.LogInfo("Zombies power-ups: fire sale music on");
             }
             if (_saleMusic == null)
                 return;
@@ -667,7 +681,21 @@ namespace KennerZombies
                     return;
                 }
             }
-            _saleMusic.volume = 0.9f * ZombiesSounds.Volume(ZombiesSounds.Group.FireSale) * Mathf.Clamp01(_saleFade);
+            // A steady bed wherever you are; within 35 m of a box it swells and starts to come from that box. It used to play
+            // at the first box alone and die out at 45 m, so most of the map never heard it.
+            Player me = Singleton<GameWorld>.Instance?.MainPlayer;
+            MysteryBox box = me != null ? MatchBoxSpots.Current?.Nearest(me.Transform.position) : null;
+            float near = 0f;
+            if (box != null)
+            {
+                _saleMusic.transform.position = box.transform.position + Vector3.up;
+                near = 1f - Mathf.InverseLerp(5f, 35f, Vector3.Distance(me.Transform.position, box.transform.position));
+            }
+            _saleNear = Mathf.MoveTowards(_saleNear, near, Time.deltaTime);
+            _saleMusic.spatialBlend = 0.6f * _saleNear;
+            // 0.45 away from a box was lost under the gunfire, under the round music's level at the same settings (user's B1:
+            // 0.05 against 0.09, 2026-12-15 self test): now never quieter than that, and up to a quarter more beside a box
+            _saleMusic.volume = Mathf.Clamp01(Mathf.Lerp(0.9f, 1.25f, _saleNear) * ZombiesSounds.Volume(ZombiesSounds.Group.FireSale)) * Mathf.Clamp01(_saleFade);
         }
 
         private static void Grab(Kind kind, Player me, string by)

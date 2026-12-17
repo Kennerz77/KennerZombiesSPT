@@ -110,7 +110,29 @@ namespace KennerZombies
 
         public static Tree TreeOf(string id) => Trees.FirstOrDefault(t => t.Id == id);
 
-        public static Node NodeOf(string id) => Trees.SelectMany(t => t.Nodes).FirstOrDefault(n => n.Id == id);
+        // Looked up by id from a table, not a LINQ search: Active() runs for every perk check, many times a frame, and
+        // each search made garbage (EFT holds the collector off in a raid, 2026-12-16). Built again if the trees change.
+        private static readonly Dictionary<string, Node> NodeIndex = new Dictionary<string, Node>();
+        private static int _indexedNodes = -1;
+
+        public static Node NodeOf(string id)
+        {
+            if (id == null)
+                return null;
+            int count = 0;
+            foreach (Tree t in Trees)
+                count += t.Nodes.Count;
+            if (count != _indexedNodes)
+            {
+                NodeIndex.Clear();
+                foreach (Tree t in Trees)
+                    foreach (Node n in t.Nodes)
+                        if (n.Id != null && !NodeIndex.ContainsKey(n.Id))
+                            NodeIndex[n.Id] = n;
+                _indexedNodes = count;
+            }
+            return NodeIndex.TryGetValue(id, out Node found) ? found : null;
+        }
 
         // ---------- What the player has ----------
 

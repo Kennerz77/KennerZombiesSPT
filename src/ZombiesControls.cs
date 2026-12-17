@@ -69,6 +69,13 @@ namespace KennerZombies
         /// <summary>Walking slowly until then (a fall's knock).</summary>
         public static float SlowUntil;
 
+        /// <summary>
+        /// Empty hands held: no firing, drawing, swapping, melee, grenades or reloads while it's on (the teleporter's side
+        /// rooms: the user, 2026-12-05 evening, "they should have no gun out or melee like an induced hands bug temporarily").
+        /// Moving still works.
+        /// </summary>
+        public static bool HandsLocked;
+
         /// <summary>A key's name as the prompts show it (F, Shift, Mouse 4, Space...).</summary>
         public static string KeyName(Act a)
         {
@@ -208,7 +215,7 @@ namespace KennerZombies
             }
             // Reviving a teammate (gun put away): no firing or drawing. A left click drew the gun with empty hands, then
             // our draw after the revive hit it mid-draw and the gun came out and vanished (user, 2026-11-10)
-            if (!_sending && ZombiesMatch.Active && ZombiesDowned.GunIsAway && HandsCommand(command))
+            if (!_sending && ZombiesMatch.Active && (ZombiesDowned.GunIsAway || HandsLocked) && HandsCommand(command))
             {
                 __result = InputNode.ETranslateResult.Block;
                 return false;
@@ -448,7 +455,7 @@ namespace KennerZombies
                 Send(me, ECommand.BeginInteracting);
             if (Input.GetKeyUp(Key(Act.Use)))
                 Send(me, ECommand.EndInteracting);
-            if (Input.GetKeyDown(Key(Act.Reload)))
+            if (Input.GetKeyDown(Key(Act.Reload)) && !HandsLocked)
             {
                 string why = ZombiesAmmo.NoReload(me);
                 if (why == null)
@@ -466,6 +473,8 @@ namespace KennerZombies
                 Send(me, ECommand.RestorePose);
             if (Input.GetKeyDown(Key(Act.Prone)))
                 Send(me, ECommand.ToggleProne);
+            if (HandsLocked)
+                return;
             // The original's grenade: out quick, pin pulled, held while the key's down, thrown on release (ZombiesQuickGrenade)
             if (WentDown(Key(Act.Grenade)))
                 ZombiesQuickGrenade.Press(me, lethal: true);
@@ -664,7 +673,7 @@ namespace KennerZombies
             }
         }
 
-        private static float PanelHeight(float s) => (Defaults.Length + Pressable.Length + 3 + (_selectOpen ? 2 : 0)) * 40 * s + 70 * s;
+        private static float PanelHeight(float s) => (Defaults.Length + Pressable.Length + 3 + (ZombiesSwipe.Headset != null ? 1 : 0) + (_selectOpen ? 2 : 0)) * 40 * s + 70 * s;
 
         private static void Styles(float s)
         {
@@ -731,6 +740,21 @@ namespace KennerZombies
                 GUI.Label(new Rect(panel.x + 20 * s, y, 300 * s, rowH), label + ": hold or toggle", _label);
                 if (GUI.Button(new Rect(panel.x + 330 * s, y + 4 * s, 210 * s, rowH - 8 * s), Held(p.act) ? "HOLD" : "TOGGLE", _button))
                     Hold[p.act].Value = !Held(p.act);
+                y += rowH;
+            }
+            // The headset sound (user, 2026-12-16: on the Esc menu, zombies only): what you hear through in a match, the same
+            // F12 setting; a click goes None -> ComTac VI -> ComTac II and applies at once, mid-match too
+            if (ZombiesSwipe.Headset != null)
+            {
+                GUI.Label(new Rect(panel.x + 20 * s, y, 300 * s, rowH), "Headset sound", _label);
+                ZombiesSwipe.HeadsetSound now = ZombiesSwipe.Headset.Value;
+                string shown = now == ZombiesSwipe.HeadsetSound.ComTac ? "COMTAC VI" : now == ZombiesSwipe.HeadsetSound.ComTac2 ? "COMTAC II" : "NONE";
+                if (GUI.Button(new Rect(panel.x + 330 * s, y + 4 * s, 210 * s, rowH - 8 * s), shown, _button))
+                {
+                    ZombiesSwipe.Headset.Value = now == ZombiesSwipe.HeadsetSound.None ? ZombiesSwipe.HeadsetSound.ComTac
+                        : now == ZombiesSwipe.HeadsetSound.ComTac ? ZombiesSwipe.HeadsetSound.ComTac2 : ZombiesSwipe.HeadsetSound.None;
+                    ZombiesUi.Sound("toggle");
+                }
                 y += rowH;
             }
             // Invites from other players (user, 2026-11-10): off, anyone who tries is told "X has invites off!"; on again,
